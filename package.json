@@ -1,0 +1,20 @@
+{
+  "name": "mianjian-ai-interview",
+  "private": true,
+  "version": "1.0.0",
+  "description": "面见 AI · 模拟面试与简历优化平台",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "dev": "concurrently -k -n API,WEB -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server run start",
+    "preview": "npm run build && npm run start",
+    "deploy:build": "npm run install:all && npm run build"
+  },
+  "dependencies": {
+    "concurrently": "^9.2.1"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

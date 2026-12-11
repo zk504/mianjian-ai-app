@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/shell.tsx","./src/api.ts","./src/auth.tsx","./src/main.tsx","./src/ui.tsx","./src/vite-env.d.ts","./src/pages/adminpages.tsx","./src/pages/history.tsx","./src/pages/interviewchat.tsx","./src/pages/interviewsetup.tsx","./src/pages/login.tsx","./src/pages/reportpage.tsx","./src/pages/resumes.tsx","./src/pages/studenthome.tsx"],"version":"5.9.3"}

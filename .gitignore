@@ -1,0 +1,17 @@
+node_modules
+dist
+.idea
+*.local
+.DS_Store
+server/data/*.sqlite*
+server/uploads/*
+!server/uploads/.gitkeep
+work/
+.env
+.env.*
+!.env.example
+*.apk
+client/android/.gradle/
+client/android/build/
+client/android/app/build/
+client/android/local.properties

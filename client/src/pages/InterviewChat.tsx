@@ -1,0 +1,396 @@
+import {
+  ArrowLeft,
+  ArrowUp,
+  Clock3,
+  FileText,
+  Pause,
+  RotateCcw,
+  Square,
+  Sparkles,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  interviewsApi,
+  streamInterview,
+  type Interview,
+  type Message,
+} from '../api';
+import {
+  Badge,
+  Button,
+  Loading,
+  Modal,
+  formatDate,
+  modeName,
+  statusName,
+  useToast,
+} from '../ui';
+
+export function InterviewChat() {
+  const { id } = useParams();
+  const interviewId = Number(id);
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [session, setSession] = useState<Interview | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [streaming, setStreaming] = useState(false);
+  const [streamText, setStreamText] = useState('');
+  const [error, setError] = useState('');
+  const [endOpen, setEndOpen] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [notFound, setNotFound] = useState('');
+  const startedRef = useRef<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Number.isFinite(interviewId)) {
+      setNotFound('面试不存在');
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    interviewsApi
+      .get(interviewId)
+      .then((data) => {
+        if (cancelled) return;
+        setSession(data.item);
+        const loadedMessages = data.item.messages ?? [];
+        setMessages(loadedMessages);
+        if (
+          data.item.status === 'ongoing' &&
+          loadedMessages.length > 0 &&
+          loadedMessages[loadedMessages.length - 1]?.role === 'user'
+        ) {
+          setError('上一条回答未完成，可重试');
+        }
+        if (
+          data.item.status === 'ongoing' &&
+          loadedMessages.length === 0 &&
+          startedRef.current !== String(interviewId)
+        ) {
+          startedRef.current = String(interviewId);
+          void runStream('opening', {});
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setNotFound(err instanceof Error ? err.message : '面试不存在');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      abortRef.current?.abort();
+      if (startedRef.current === String(interviewId)) startedRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interviewId]);
+
+  useEffect(() => {
+    if (!session?.startedAt || session.status !== 'ongoing') return;
+    const start = new Date(session.startedAt).getTime();
+    const timer = window.setInterval(() => {
+      setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [session?.startedAt, session?.status]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' });
+  }, [messages, streamText, streaming]);
+
+  async function runStream(path: 'opening' | 'messages' | 'retry', body: Record<string, unknown>) {
+    const controller = new AbortController();
+    abortRef.current?.abort();
+    abortRef.current = controller;
+    setError('');
+    setStreaming(true);
+    setStreamText('');
+    let received = '';
+    let failed = false;
+    try {
+      await streamInterview(
+        interviewId,
+        path,
+        body,
+        {
+          onDelta: (text) => {
+            if (controller.signal.aborted) return;
+            received += text;
+            setStreamText((current) => current + text);
+          },
+          onDone: (message) => {
+            if (controller.signal.aborted) return;
+            setMessages((current) => [...current, message]);
+            setStreamText('');
+          },
+          onError: (streamError) => {
+            if (controller.signal.aborted) return;
+            failed = true;
+            setError(streamError.message);
+          },
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setError(error instanceof Error ? error.message : 'AI 回复中断，请重试');
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setStreaming(false);
+        inputRef.current?.focus();
+      }
+    }
+    if (failed && !controller.signal.aborted) {
+      setStreamText('');
+      try {
+        const data = await interviewsApi.get(interviewId);
+        setSession(data.item);
+        setMessages(data.item.messages ?? []);
+      } catch {
+        /* keep local state */
+      }
+      if (received) toast.error('AI 回复中断，可重试');
+    }
+  }
+
+  function stopStream() {
+    const controller = abortRef.current;
+    if (!controller) return;
+    controller.abort();
+    abortRef.current = null;
+    setStreaming(false);
+    setStreamText('');
+    setError('已停止生成，可重试');
+    inputRef.current?.focus();
+  }
+
+  async function send() {
+    const content = input.trim();
+    if (!content || streaming || !session || session.status !== 'ongoing') return;
+    const temp: Message = {
+      id: -Date.now(),
+      sessionId: interviewId,
+      role: 'user',
+      content,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((current) => [...current, temp]);
+    setInput('');
+    setError('');
+    await runStream('messages', { content });
+  }
+
+  async function retry() {
+    if (streaming) return;
+    if (messages.length === 0) {
+      await runStream('opening', {});
+    } else {
+      await runStream('retry', {});
+    }
+  }
+
+  async function finish() {
+    setEnding(true);
+    try {
+      const data = await interviewsApi.end(interviewId);
+      setSession(data.session);
+      setEndOpen(false);
+      navigate(`/app/report/${interviewId}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '生成报告失败');
+    } finally {
+      setEnding(false);
+    }
+  }
+
+  if (loading) return <Loading text="正在加载面试" />;
+  if (notFound || !session) {
+    return (
+      <div className="center-state">
+        <p>{notFound || '面试不存在'}</p>
+        <Button variant="secondary" onClick={() => navigate('/app/history')}>返回历史记录</Button>
+      </div>
+    );
+  }
+
+  const finished = session.status === 'finished';
+  const needsRetry =
+    !streaming &&
+    Boolean(error) &&
+    (messages.length === 0 || messages[messages.length - 1]?.role === 'user');
+  const canRetry = needsRetry;
+  const userRounds = messages.filter((item) => item.role === 'user').length;
+
+  return (
+    <div className="chat-page">
+      <div className="chat-head">
+        <div className="chat-head-left">
+          <button className="icon-btn" onClick={() => navigate('/app/history')} aria-label="返回">
+            <ArrowLeft size={18} />
+          </button>
+          <div>
+            <div className="chat-title-line">
+              <h1>{session.title}</h1>
+              <Badge tone={finished ? 'green' : 'amber'}>{statusName(session.status)}</Badge>
+            </div>
+            <p>
+              {modeName(session.mode)} · {session.resumeName ?? '未关联简历'} · {userRounds} 轮问答
+            </p>
+          </div>
+        </div>
+        <div className="chat-head-actions">
+          <span className="chat-timer"><Clock3 size={14} /> {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</span>
+          {finished ? (
+            <Button icon={<FileText size={16} />} onClick={() => navigate(`/app/report/${interviewId}`)}>
+              查看报告
+            </Button>
+          ) : (
+            <>
+              {!streaming ? (
+                <Button
+                  variant="secondary"
+                  className="btn-stop-session"
+                  icon={<Pause size={14} />}
+                  onClick={() => navigate('/app/history')}
+                  aria-label="退出面试"
+                  title="退出当前面试，保留进度，不生成报告"
+                >
+                  停止
+                </Button>
+              ) : null}
+              <Button variant="danger" icon={<Square size={14} />} onClick={() => setEndOpen(true)} disabled={streaming || userRounds === 0}>
+                结束面试
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="chat-layout">
+        <div className="chat-main">
+          <div className="messages">
+            {messages.map((message) => (
+              <div key={message.id} className={`message message-${message.role}`}>
+                <span className="message-avatar">{message.role === 'ai' ? <Sparkles size={16} /> : '我'}</span>
+                <div className="message-body">
+                  <div className="message-meta">{message.role === 'ai' ? '面试官' : '我'} · {formatDate(message.createdAt)}</div>
+                  <div className="bubble">{message.content}</div>
+                </div>
+              </div>
+            ))}
+            {streaming ? (
+              <div className="message message-ai">
+                <span className="message-avatar"><Sparkles size={16} /></span>
+                <div className="message-body">
+                  <div className="message-meta">面试官 · 正在输入</div>
+                  <div className="bubble">
+                    {streamText || <span className="typing"><i /><i /><i /></span>}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+            {error ? (
+              <div className="chat-error">
+                <span>{error}</span>
+                {canRetry ? <Button size="sm" variant="secondary" icon={<RotateCcw size={14} />} onClick={retry}>重试</Button> : null}
+              </div>
+            ) : null}
+            <div ref={bottomRef} />
+          </div>
+
+          {finished ? (
+            <div className="chat-finished">
+              <span>面试已结束，输入已锁定</span>
+              <Button size="sm" onClick={() => navigate(`/app/report/${interviewId}`)}>查看复盘报告</Button>
+            </div>
+          ) : (
+            <div className="composer">
+              <textarea
+                ref={inputRef}
+                className="composer-input"
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+                placeholder={needsRetry ? '请先重试上一条回答' : '输入回答，Enter 发送，Shift+Enter 换行'}
+                rows={3}
+                disabled={streaming}
+              />
+              {streaming ? (
+                <Button
+                  className="send-btn"
+                  variant="danger"
+                  onClick={stopStream}
+                  icon={<Square size={18} />}
+                  aria-label="停止生成"
+                  title="停止生成"
+                />
+              ) : (
+                <Button
+                  className="send-btn"
+                  onClick={send}
+                  disabled={!input.trim() || needsRetry}
+                  icon={<ArrowUp size={18} />}
+                  aria-label="发送"
+                />
+              )}
+            </div>
+          )}
+        </div>
+
+        <aside className="chat-side">
+          <div className="side-block">
+            <span className="field-label">面试信息</span>
+            <div className="side-kv"><span>模式</span><strong>{modeName(session.mode)}</strong></div>
+            <div className="side-kv"><span>开始时间</span><strong>{formatDate(session.startedAt)}</strong></div>
+            <div className="side-kv"><span>问答轮次</span><strong>{userRounds}</strong></div>
+            <div className="side-kv"><span>简历</span><strong>{session.resumeName ?? '—'}</strong></div>
+          </div>
+          <div className="side-block">
+            <span className="field-label">操作</span>
+            <Button variant="secondary" className="full" onClick={() => navigate('/app/history')}>全部历史</Button>
+            {!finished ? (
+              <Button variant="ghost" className="full" onClick={() => setEndOpen(true)}>结束并生成报告</Button>
+            ) : null}
+          </div>
+        </aside>
+      </div>
+
+      <Modal
+        open={endOpen}
+        onClose={() => !ending && setEndOpen(false)}
+        title="结束本次面试"
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEndOpen(false)} disabled={ending}>取消</Button>
+            <Button loading={ending} onClick={finish}>结束并生成报告</Button>
+          </>
+        }
+      >
+        <p>结束后输入框将锁定，系统根据完整问答生成复盘报告。</p>
+      </Modal>
+    </div>
+  );
+}

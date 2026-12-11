@@ -1,0 +1,11 @@
+node_modules
+client/node_modules
+server/node_modules
+client/android
+client/dist
+server/data
+server/uploads
+work
+.git
+*.apk
+*.docx

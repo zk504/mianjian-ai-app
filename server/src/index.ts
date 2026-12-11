@@ -1,0 +1,1439 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  CLIENT_DIST,
+  UPLOAD_DIR,
+  containsSensitiveWord,
+  db,
+  dbFileSize,
+  findUserByUsername,
+  findUserById,
+  getConfig,
+  getConfigNumber,
+  hashPassword,
+  issueSession,
+  logOperation,
+  now,
+  publicFileName,
+  revokeSession,
+  setConfig,
+  verifyPassword,
+} from './db.js';
+import { authenticate, requireAuth, requireRole } from './auth.js';
+import {
+  AIError,
+  diagnoseResume,
+  generateInterviewReport,
+  isRealAI,
+  streamInterviewReply,
+  type ChatHistoryItem,
+  type InterviewMode,
+  type InterviewReportData,
+} from './ai.js';
+import { createDiagnosisPdf, createReportPdf } from './pdf.js';
+
+const app = express();
+const PORT = Number(process.env.PORT ?? 4000);
+const HOST = process.env.HOST ?? '127.0.0.1';
+
+app.disable('x-powered-by');
+app.use(cors());
+app.use(express.json({ limit: '3mb' }));
+app.use(authenticate);
+
+interface ResumeRow {
+  id: number;
+  user_id: number;
+  file_name: string;
+  file_path: string;
+  file_size: number;
+  mime_type: string;
+  resume_text: string;
+  jd_text: string;
+  target_role: string;
+  parse_status: string;
+  page_count: number;
+  created_at: string;
+  updated_at: string;
+  diagnosis_score?: number | null;
+  diagnosis_id?: number | null;
+}
+
+interface InterviewRow {
+  id: number;
+  user_id: number;
+  resume_id: number | null;
+  mode: InterviewMode;
+  title: string;
+  status: string;
+  started_at: string;
+  ended_at?: string | null;
+  last_activity_at: string;
+  resume_name?: string;
+  report_score?: number | null;
+  message_count?: number;
+}
+
+interface MessageRow {
+  id: number;
+  session_id: number;
+  role: 'user' | 'ai';
+  content: string;
+  created_at: string;
+}
+
+interface ReportRow {
+  id: number;
+  session_id: number;
+  user_id: number;
+  score: number;
+  dimensions: string;
+  highlights: string;
+  weaknesses: string;
+  suggestions: string;
+  summary: string;
+  created_at: string;
+}
+
+function wrap(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown> | unknown,
+) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(handler(req, res, next)).catch(next);
+  };
+}
+
+function fail(res: Response, status: number, message: string): void {
+  res.status(status).json({ message });
+}
+
+function publicUser(user: NonNullable<Request['user']>) {
+  return { id: user.id, username: user.username, name: user.name, roles: user.roles };
+}
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function modeLabel(mode: string): string {
+  return mode === 'tech' ? '技术面' : 'HR 面';
+}
+
+function titleFor(resume: ResumeRow, mode: InterviewMode): string {
+  return `${modeLabel(mode)} · ${resume.target_role || publicFileName(resume.file_name).replace(/\.pdf$/i, '')}`;
+}
+
+function resumeForUser(id: number, userId: number): ResumeRow | undefined {
+  return db.prepare('SELECT * FROM resume_info WHERE id = ? AND user_id = ?').get(
+    id,
+    userId,
+  ) as ResumeRow | undefined;
+}
+
+function interviewForUser(id: number, userId: number): InterviewRow | undefined {
+  return db
+    .prepare(
+      `SELECT s.*, r.file_name AS resume_name FROM interview_session s
+       LEFT JOIN resume_info r ON r.id = s.resume_id
+       WHERE s.id = ? AND s.user_id = ?`,
+    )
+    .get(id, userId) as InterviewRow | undefined;
+}
+
+function messagesFor(sessionId: number): MessageRow[] {
+  return db
+    .prepare(
+      'SELECT id, session_id, role, content, created_at FROM interview_message WHERE session_id = ? ORDER BY id',
+    )
+    .all(sessionId) as unknown as MessageRow[];
+}
+
+function serializeInterview(row: InterviewRow) {
+  return {
+    id: row.id,
+    resumeId: row.resume_id,
+    mode: row.mode,
+    title: row.title,
+    status: row.status,
+    startedAt: row.started_at,
+    endedAt: row.ended_at ?? null,
+    lastActivityAt: row.last_activity_at,
+    resumeName: row.resume_name ? publicFileName(row.resume_name) : null,
+    reportScore: row.report_score ?? null,
+    messageCount: row.message_count ?? null,
+  };
+}
+
+function serializeMessage(row: MessageRow) {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    role: row.role,
+    content: row.content,
+    createdAt: row.created_at,
+  };
+}
+
+function reportFor(sessionId: number): ReportRow | undefined {
+  return db
+    .prepare('SELECT * FROM interview_report WHERE session_id = ?')
+    .get(sessionId) as ReportRow | undefined;
+}
+
+function serializeReport(row: ReportRow) {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    score: row.score,
+    summary: row.summary,
+    dimensions: parseJson<Array<{ name: string; score: number }>>(row.dimensions, []),
+    highlights: parseJson<string[]>(row.highlights, []),
+    weaknesses: parseJson<string[]>(row.weaknesses, []),
+    suggestions: parseJson<Array<{ question: string; advice: string }>>(row.suggestions, []),
+    createdAt: row.created_at,
+  };
+}
+
+function diagnosisRow(resumeId: number) {
+  return db
+    .prepare('SELECT * FROM resume_diagnose_report WHERE resume_id = ? ORDER BY id DESC LIMIT 1')
+    .get(resumeId) as
+    | {
+        id: number;
+        score: number;
+        summary: string;
+        strengths: string;
+        flaws: string;
+        suggestions: string;
+        keywords: string;
+        created_at: string;
+      }
+    | undefined;
+}
+
+function serializeDiagnosis(row: NonNullable<ReturnType<typeof diagnosisRow>>) {
+  return {
+    id: row.id,
+    score: row.score,
+    summary: row.summary,
+    strengths: parseJson<string[]>(row.strengths, []),
+    flaws: parseJson<string[]>(row.flaws, []),
+    suggestions: parseJson<string[]>(row.suggestions, []),
+    keywords: parseJson<string[]>(row.keywords, []),
+    createdAt: row.created_at,
+  };
+}
+
+function serializeResume(row: ResumeRow, includeText = true) {
+  return {
+    id: row.id,
+    fileName: publicFileName(row.file_name),
+    fileSize: row.file_size,
+    mimeType: row.mime_type,
+    targetRole: row.target_role,
+    jdText: row.jd_text,
+    parseStatus: row.parse_status,
+    pageCount: row.page_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    diagnosisScore: row.diagnosis_score ?? null,
+    diagnosisId: row.diagnosis_id ?? null,
+    ...(includeText
+      ? {
+          resumeText: row.resume_text,
+          latestDiagnosis: (() => {
+            const diagnosis = diagnosisRow(row.id);
+            return diagnosis ? serializeDiagnosis(diagnosis) : null;
+          })(),
+        }
+      : { textLength: row.resume_text.length }),
+  };
+}
+
+function sseHeaders(res: Response): void {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+}
+
+function writeEvent(res: Response, event: string, data: unknown): void {
+  if (res.writableEnded) return;
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    /* client disconnected */
+  }
+}
+
+async function streamAnswer(input: {
+  req: Request;
+  res: Response;
+  session: InterviewRow;
+  history: ChatHistoryItem[];
+  resumeText: string;
+  jdText: string;
+  mode: InterviewMode;
+}): Promise<MessageRow | undefined> {
+  const { req, res, session } = input;
+  sseHeaders(res);
+  const started = Date.now();
+  const controller = new AbortController();
+  let clientClosed = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      controller.abort();
+    }
+  });
+  writeEvent(res, 'start', { sessionId: session.id });
+  let full = '';
+  try {
+    full = await streamInterviewReply({
+      mode: input.mode,
+      resumeText: input.resumeText,
+      jdText: input.jdText,
+      history: input.history,
+      signal: controller.signal,
+      onDelta: (text) => writeEvent(res, 'delta', { text }),
+    });
+    if (
+      clientClosed ||
+      res.destroyed ||
+      controller.signal.aborted ||
+      res.writableEnded
+    ) {
+      logOperation({
+        userId: req.user?.id,
+        username: req.user?.username,
+        action: 'ai_abort',
+        targetType: 'interview',
+        targetId: session.id,
+        detail: `client_closed ${Date.now() - started}ms`,
+        ip: req.ip,
+      });
+      return undefined;
+    }
+    if (!full.trim()) throw new AIError('AI 返回为空，请重试', 'empty');
+    const inserted = db
+      .prepare(
+        'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
+      )
+      .run(session.id, 'ai', full.trim(), now());
+    const message: MessageRow = {
+      id: Number(inserted.lastInsertRowid),
+      session_id: session.id,
+      role: 'ai',
+      content: full.trim(),
+      created_at: now(),
+    };
+    db.prepare('UPDATE interview_session SET last_activity_at = ? WHERE id = ?').run(
+      message.created_at,
+      session.id,
+    );
+    logOperation({
+      userId: req.user?.id,
+      username: req.user?.username,
+      action: 'ai_call',
+      targetType: 'interview',
+      targetId: session.id,
+      detail: `${input.mode} ${Date.now() - started}ms`,
+      ip: req.ip,
+    });
+    writeEvent(res, 'done', { message: serializeMessage(message) });
+    res.end();
+    return message;
+  } catch (error) {
+    const aborted =
+      clientClosed ||
+      res.destroyed ||
+      controller.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError');
+    if (aborted) {
+      logOperation({
+        userId: req.user?.id,
+        username: req.user?.username,
+        action: 'ai_abort',
+        targetType: 'interview',
+        targetId: session.id,
+        detail: `client_closed ${Date.now() - started}ms`,
+        ip: req.ip,
+      });
+      return undefined;
+    }
+    const aiError =
+      error instanceof AIError ? error : new AIError('AI 服务暂时不可用，请重试', 'unknown');
+    logOperation({
+      userId: req.user?.id,
+      username: req.user?.username,
+      action: 'ai_error',
+      targetType: 'interview',
+      targetId: session.id,
+      detail: aiError.code,
+      ip: req.ip,
+    });
+    if (!res.writableEnded) {
+      writeEvent(res, 'error', {
+        message: aiError.message,
+        code: aiError.code,
+        retryable: aiError.retryable,
+      });
+      res.end();
+    }
+    return undefined;
+  }
+}
+
+const upload = multer({
+  dest: UPLOAD_DIR,
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    const isPdf =
+      file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      callback(new Error('只支持 PDF 文件'));
+      return;
+    }
+    callback(null, true);
+  },
+});
+
+async function parsePdfFile(filePath: string): Promise<{ text: string; pages: number }> {
+  const { PDFParse } = await import('pdf-parse');
+  const parser = new PDFParse({ data: new Uint8Array(fs.readFileSync(filePath)) });
+  try {
+    const result = await parser.getText();
+    const text = result.text
+      .replace(/\r/g, '')
+      .replace(/\n*-- \d+ of \d+ --\n*/g, '\n')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { text, pages: result.total };
+  } finally {
+    await parser.destroy();
+  }
+}
+
+/* Auth */
+app.post(
+  '/api/auth/register',
+  wrap((req, res) => {
+    const username = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const name = String(req.body?.name ?? '').trim();
+    if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
+      return fail(res, 400, '用户名需为 3-20 位字母、数字或下划线');
+    }
+    if (password.length < 6) return fail(res, 400, '密码至少 6 位');
+    if (!name || name.length > 20) return fail(res, 400, '请填写姓名');
+    if (findUserByUsername(username)) return fail(res, 409, '用户名已存在');
+    const role = db.prepare("SELECT id FROM sys_role WHERE code = 'student'").get() as {
+      id: number;
+    };
+    const created = now();
+    const result = db
+      .prepare(
+        `INSERT INTO sys_user (username, password_hash, name, status, created_at)
+         VALUES (?, ?, ?, 'active', ?)`,
+      )
+      .run(username, hashPassword(password), name, created);
+    const userId = Number(result.lastInsertRowid);
+    db.prepare('INSERT INTO sys_user_role (user_id, role_id) VALUES (?, ?)').run(
+      userId,
+      role.id,
+    );
+    const token = issueSession(userId);
+    logOperation({
+      userId,
+      username,
+      action: 'register',
+      targetType: 'user',
+      targetId: userId,
+      ip: req.ip,
+    });
+    res.status(201).json({ token, user: publicUser(findUserById(userId)!) });
+  }),
+);
+
+app.post(
+  '/api/auth/login',
+  wrap((req, res) => {
+    const username = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const user = findUserByUsername(username);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      return fail(res, 401, '用户名或密码错误');
+    }
+    if (user.status !== 'active') return fail(res, 403, '账号已被禁用');
+    const token = issueSession(user.id);
+    logOperation({
+      userId: user.id,
+      username: user.username,
+      action: 'login',
+      targetType: 'user',
+      targetId: user.id,
+      ip: req.ip,
+    });
+    res.json({ token, user: publicUser(findUserById(user.id)!) });
+  }),
+);
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({
+    user: publicUser(req.user!),
+    config: {
+      appName: getConfig('app.name', '面见 AI'),
+      maxFileMb: getConfigNumber('file.max_mb', 10),
+      aiProvider: isRealAI() ? 'openai' : 'mock',
+      maxQuestions: getConfigNumber('interview.max_questions', 10),
+    },
+  });
+});
+
+app.post('/api/auth/logout', requireAuth, (req, res) => {
+  const header = req.headers.authorization ?? '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  revokeSession(token);
+  logOperation({
+    userId: req.user!.id,
+    username: req.user!.username,
+    action: 'logout',
+    ip: req.ip,
+  });
+  res.json({ ok: true });
+});
+
+/* Resumes */
+app.get(
+  '/api/resumes',
+  requireRole('student'),
+  wrap((req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT r.*,
+          (SELECT d.score FROM resume_diagnose_report d WHERE d.resume_id = r.id ORDER BY d.id DESC LIMIT 1) AS diagnosis_score,
+          (SELECT d.id FROM resume_diagnose_report d WHERE d.resume_id = r.id ORDER BY d.id DESC LIMIT 1) AS diagnosis_id
+         FROM resume_info r WHERE r.user_id = ? ORDER BY r.id DESC`,
+      )
+      .all(req.user!.id) as unknown as ResumeRow[];
+    res.json({ items: rows.map((row) => serializeResume(row, false)) });
+  }),
+);
+
+app.post(
+  '/api/resumes/upload',
+  requireRole('student'),
+  upload.single('file'),
+  wrap(async (req, res) => {
+    if (!req.file) return fail(res, 400, '请选择 PDF 文件');
+    const maxMb = getConfigNumber('file.max_mb', 10);
+    if (req.file.size > maxMb * 1024 * 1024) {
+      fs.rmSync(req.file.path, { force: true });
+      return fail(res, 400, `文件不能超过 ${maxMb}MB`);
+    }
+    const header = fs.readFileSync(req.file.path).subarray(0, 5).toString('latin1');
+    if (header !== '%PDF-') {
+      fs.rmSync(req.file.path, { force: true });
+      return fail(res, 400, '文件不是有效的 PDF');
+    }
+    const jdText = String(req.body?.jdText ?? '').trim();
+    const targetRole = String(req.body?.targetRole ?? '').trim();
+    let text = '';
+    let pages = 0;
+    let parseStatus = 'parsed';
+    try {
+      const parsed = await parsePdfFile(req.file.path);
+      text = parsed.text;
+      pages = parsed.pages;
+      if (text.length < 30) parseStatus = 'failed';
+    } catch {
+      parseStatus = 'failed';
+    }
+    const created = now();
+    const fileName = publicFileName(String(req.body?.fileName ?? req.file.originalname));
+    const result = db
+      .prepare(
+        `INSERT INTO resume_info
+          (user_id, file_name, file_path, file_size, mime_type, resume_text, jd_text,
+           target_role, parse_status, page_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        req.user!.id,
+        fileName,
+        req.file.path,
+        req.file.size,
+        req.file.mimetype || 'application/pdf',
+        text,
+        jdText,
+        targetRole,
+        parseStatus,
+        pages,
+        created,
+        created,
+      );
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'resume_upload',
+      targetType: 'resume',
+      targetId: Number(result.lastInsertRowid),
+      detail: `${fileName} ${Math.round(req.file.size / 1024)}KB ${parseStatus}`,
+      ip: req.ip,
+    });
+    res.status(201).json({
+      item: serializeResume(resumeForUser(Number(result.lastInsertRowid), req.user!.id)!),
+    });
+  }),
+);
+
+app.post(
+  '/api/resumes/manual',
+  requireRole('student'),
+  wrap((req, res) => {
+    const text = String(req.body?.resumeText ?? '').trim();
+    const jdText = String(req.body?.jdText ?? '').trim();
+    const targetRole = String(req.body?.targetRole ?? '').trim();
+    const fileName = publicFileName(String(req.body?.fileName ?? '手动录入简历').trim() || '手动录入简历');
+    if (text.length < 30) return fail(res, 400, '简历文本至少 30 个字');
+    const created = now();
+    const result = db
+      .prepare(
+        `INSERT INTO resume_info
+          (user_id, file_name, file_path, file_size, mime_type, resume_text, jd_text,
+           target_role, parse_status, page_count, created_at, updated_at)
+         VALUES (?, ?, '', 0, 'text/plain', ?, ?, ?, 'manual', 0, ?, ?)`,
+      )
+      .run(req.user!.id, fileName, text, jdText, targetRole, created, created);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'resume_manual',
+      targetType: 'resume',
+      targetId: Number(result.lastInsertRowid),
+      detail: fileName,
+      ip: req.ip,
+    });
+    res.status(201).json({
+      item: serializeResume(resumeForUser(Number(result.lastInsertRowid), req.user!.id)!),
+    });
+  }),
+);
+
+app.get(
+  '/api/resumes/:id',
+  requireRole('student'),
+  wrap((req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    res.json({ item: serializeResume(row) });
+  }),
+);
+
+app.patch(
+  '/api/resumes/:id',
+  requireRole('student'),
+  wrap((req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    const resumeText =
+      req.body?.resumeText !== undefined ? String(req.body.resumeText).trim() : row.resume_text;
+    const jdText = req.body?.jdText !== undefined ? String(req.body.jdText).trim() : row.jd_text;
+    const targetRole =
+      req.body?.targetRole !== undefined ? String(req.body.targetRole).trim() : row.target_role;
+    if (resumeText.length < 30) return fail(res, 400, '简历文本至少 30 个字');
+    db.prepare(
+      `UPDATE resume_info SET resume_text = ?, jd_text = ?, target_role = ?,
+       parse_status = CASE WHEN parse_status = 'failed' THEN 'manual' ELSE parse_status END,
+       updated_at = ? WHERE id = ?`,
+    ).run(resumeText, jdText, targetRole, now(), row.id);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'resume_update',
+      targetType: 'resume',
+      targetId: row.id,
+      ip: req.ip,
+    });
+    res.json({ item: serializeResume(resumeForUser(row.id, req.user!.id)!) });
+  }),
+);
+
+app.post(
+  '/api/resumes/:id/reparse',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    if (!row.file_path || !fs.existsSync(row.file_path)) {
+      return fail(res, 400, '该简历没有可解析的 PDF 文件');
+    }
+    try {
+      const parsed = await parsePdfFile(row.file_path);
+      if (parsed.text.length < 30) return fail(res, 422, '未识别到有效文本，请手动录入');
+      db.prepare(
+        "UPDATE resume_info SET resume_text = ?, parse_status = 'parsed', page_count = ?, updated_at = ? WHERE id = ?",
+      ).run(parsed.text, parsed.pages, now(), row.id);
+      res.json({ item: serializeResume(resumeForUser(row.id, req.user!.id)!) });
+    } catch {
+      fail(res, 422, 'PDF 解析失败，请手动录入简历文本');
+    }
+  }),
+);
+
+app.post(
+  '/api/resumes/:id/diagnose',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    if (row.resume_text.trim().length < 30) return fail(res, 400, '请先补充简历文本');
+    const started = Date.now();
+    try {
+      const diagnosis = await diagnoseResume({
+        resumeText: row.resume_text,
+        jdText: row.jd_text,
+        targetRole: row.target_role,
+      });
+      const result = db
+        .prepare(
+          `INSERT INTO resume_diagnose_report
+            (resume_id, user_id, score, summary, strengths, flaws, suggestions, keywords, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          row.id,
+          req.user!.id,
+          diagnosis.score,
+          diagnosis.summary,
+          JSON.stringify(diagnosis.strengths),
+          JSON.stringify(diagnosis.flaws),
+          JSON.stringify(diagnosis.suggestions),
+          JSON.stringify(diagnosis.keywords),
+          now(),
+        );
+      logOperation({
+        userId: req.user!.id,
+        username: req.user!.username,
+        action: 'ai_call',
+        targetType: 'diagnosis',
+        targetId: Number(result.lastInsertRowid),
+        detail: `resume ${Date.now() - started}ms`,
+        ip: req.ip,
+      });
+      res.json({
+        item: serializeDiagnosis(
+          db
+            .prepare('SELECT * FROM resume_diagnose_report WHERE id = ?')
+            .get(Number(result.lastInsertRowid)) as NonNullable<
+            ReturnType<typeof diagnosisRow>
+          >,
+        ),
+      });
+    } catch (error) {
+      logOperation({
+        userId: req.user!.id,
+        username: req.user!.username,
+        action: 'ai_error',
+        targetType: 'diagnosis',
+        targetId: row.id,
+        detail: error instanceof AIError ? error.code : 'unknown',
+        ip: req.ip,
+      });
+      throw error;
+    }
+  }),
+);
+
+app.get(
+  '/api/resumes/:id/diagnosis.pdf',
+  requireRole('student'),
+  wrap((req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    const diagnosis = diagnosisRow(row.id);
+    if (!diagnosis) return fail(res, 404, '尚未生成诊断报告');
+    const doc = createDiagnosisPdf(serializeDiagnosis(diagnosis), {
+      studentName: req.user!.name,
+      resumeName: publicFileName(row.file_name),
+      targetRole: row.target_role,
+      createdAt: diagnosis.created_at,
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(`简历诊断-${row.target_role || publicFileName(row.file_name)}.pdf`)}`,
+    );
+    doc.pipe(res);
+    doc.end();
+  }),
+);
+
+app.delete(
+  '/api/resumes/:id',
+  requireRole('student'),
+  wrap((req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row) return fail(res, 404, '简历不存在');
+    if (row.file_path) fs.rmSync(row.file_path, { force: true });
+    db.prepare('DELETE FROM resume_info WHERE id = ?').run(row.id);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'resume_delete',
+      targetType: 'resume',
+      targetId: row.id,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/* Interviews */
+app.post(
+  '/api/interviews',
+  requireRole('student'),
+  wrap((req, res) => {
+    const resumeId = Number(req.body?.resumeId);
+    const mode = String(req.body?.mode ?? '') as InterviewMode;
+    if (!['tech', 'hr'].includes(mode)) return fail(res, 400, '请选择面试模式');
+    const resume = resumeForUser(resumeId, req.user!.id);
+    if (!resume) return fail(res, 404, '简历不存在');
+    if (resume.resume_text.trim().length < 30) return fail(res, 400, '简历文本不足，无法开始面试');
+    const created = now();
+    const result = db
+      .prepare(
+        `INSERT INTO interview_session
+          (user_id, resume_id, mode, title, status, started_at, last_activity_at)
+         VALUES (?, ?, ?, ?, 'ongoing', ?, ?)`,
+      )
+      .run(req.user!.id, resume.id, mode, titleFor(resume, mode), created, created);
+    const id = Number(result.lastInsertRowid);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'interview_start',
+      targetType: 'interview',
+      targetId: id,
+      detail: mode,
+      ip: req.ip,
+    });
+    res.status(201).json({ item: serializeInterview(interviewForUser(id, req.user!.id)!) });
+  }),
+);
+
+app.get(
+  '/api/interviews',
+  requireRole('student'),
+  wrap((req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT s.*, r.file_name AS resume_name,
+          (SELECT score FROM interview_report WHERE session_id = s.id) AS report_score,
+          (SELECT COUNT(*) FROM interview_message WHERE session_id = s.id AND role = 'user') AS message_count
+         FROM interview_session s
+         LEFT JOIN resume_info r ON r.id = s.resume_id
+         WHERE s.user_id = ? ORDER BY s.id DESC`,
+      )
+      .all(req.user!.id) as unknown as InterviewRow[];
+    res.json({ items: rows.map(serializeInterview) });
+  }),
+);
+
+app.get(
+  '/api/interviews/:id',
+  requireRole('student'),
+  wrap((req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    const resume = session.resume_id
+      ? resumeForUser(session.resume_id, req.user!.id)
+      : undefined;
+    const report = reportFor(session.id);
+    const detailMessages = messagesFor(session.id);
+    res.json({
+      item: {
+        ...serializeInterview(session),
+        messageCount: detailMessages.filter((item) => item.role === 'user').length,
+        messages: detailMessages.map(serializeMessage),
+        report: report ? serializeReport(report) : null,
+        resume: resume
+          ? { id: resume.id, fileName: publicFileName(resume.file_name), targetRole: resume.target_role }
+          : null,
+      },
+    });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/opening',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    if (messagesFor(session.id).length) return fail(res, 409, '面试已开始');
+    const resume = session.resume_id
+      ? resumeForUser(session.resume_id, req.user!.id)
+      : undefined;
+    await streamAnswer({
+      req,
+      res,
+      session,
+      history: [],
+      resumeText: resume?.resume_text ?? '',
+      jdText: resume?.jd_text ?? '',
+      mode: session.mode,
+    });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/messages',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    const content = String(req.body?.content ?? '').trim();
+    if (!content) return fail(res, 400, '消息不能为空');
+    if (content.length > 4000) return fail(res, 400, '单条消息不能超过 4000 字');
+    const word = containsSensitiveWord(content);
+    if (word) {
+      logOperation({
+        userId: req.user!.id,
+        username: req.user!.username,
+        action: 'sensitive_block',
+        targetType: 'interview',
+        targetId: session.id,
+        detail: `命中：${word}`,
+        ip: req.ip,
+      });
+      return fail(res, 400, '消息包含敏感内容，请修改后发送');
+    }
+    const resume = session.resume_id
+      ? resumeForUser(session.resume_id, req.user!.id)
+      : undefined;
+    const before = messagesFor(session.id);
+    db.prepare(
+      'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
+    ).run(session.id, 'user', content, now());
+    db.prepare('UPDATE interview_session SET last_activity_at = ? WHERE id = ?').run(
+      now(),
+      session.id,
+    );
+    await streamAnswer({
+      req,
+      res,
+      session,
+      history: [
+        ...before.map((item) => ({ role: item.role, content: item.content })),
+        { role: 'user', content },
+      ],
+      resumeText: resume?.resume_text ?? '',
+      jdText: resume?.jd_text ?? '',
+      mode: session.mode,
+    });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/retry',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    const messages = messagesFor(session.id);
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'user') return fail(res, 400, '当前没有需要重试的回答');
+    const resume = session.resume_id
+      ? resumeForUser(session.resume_id, req.user!.id)
+      : undefined;
+    await streamAnswer({
+      req,
+      res,
+      session,
+      history: messages.map((item) => ({ role: item.role, content: item.content })),
+      resumeText: resume?.resume_text ?? '',
+      jdText: resume?.jd_text ?? '',
+      mode: session.mode,
+    });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/end',
+  requireRole('student'),
+  wrap(async (req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    const messages = messagesFor(session.id);
+    if (!messages.some((item) => item.role === 'user')) {
+      return fail(res, 400, '至少完成一轮问答后再结束');
+    }
+    const resume = session.resume_id
+      ? resumeForUser(session.resume_id, req.user!.id)
+      : undefined;
+    const started = Date.now();
+    let report: InterviewReportData;
+    try {
+      report = await generateInterviewReport({
+        mode: session.mode,
+        resumeText: resume?.resume_text ?? '',
+        jdText: resume?.jd_text ?? '',
+        history: messages.map((item) => ({ role: item.role, content: item.content })),
+      });
+    } catch (error) {
+      logOperation({
+        userId: req.user!.id,
+        username: req.user!.username,
+        action: 'ai_error',
+        targetType: 'report',
+        targetId: session.id,
+        detail: error instanceof AIError ? error.code : 'unknown',
+        ip: req.ip,
+      });
+      throw error;
+    }
+    const ended = now();
+    db.prepare(
+      "UPDATE interview_session SET status = 'finished', ended_at = ?, last_activity_at = ? WHERE id = ?",
+    ).run(ended, ended, session.id);
+    db.prepare(
+      `INSERT INTO interview_report
+        (session_id, user_id, score, dimensions, highlights, weaknesses, suggestions, summary, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         score = excluded.score, dimensions = excluded.dimensions,
+         highlights = excluded.highlights, weaknesses = excluded.weaknesses,
+         suggestions = excluded.suggestions, summary = excluded.summary,
+         created_at = excluded.created_at`,
+    ).run(
+      session.id,
+      req.user!.id,
+      report.score,
+      JSON.stringify(report.dimensions),
+      JSON.stringify(report.highlights),
+      JSON.stringify(report.weaknesses),
+      JSON.stringify(report.suggestions),
+      report.summary,
+      ended,
+    );
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'interview_end',
+      targetType: 'interview',
+      targetId: session.id,
+      detail: `${session.mode} ${messages.length}条 ${Date.now() - started}ms`,
+      ip: req.ip,
+    });
+    res.json({
+      report: serializeReport(reportFor(session.id)!),
+      session: serializeInterview(interviewForUser(session.id, req.user!.id)!),
+    });
+  }),
+);
+
+app.get(
+  '/api/interviews/:id/report.pdf',
+  requireRole('student'),
+  wrap((req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    const report = reportFor(session.id);
+    if (!report) return fail(res, 404, '尚未生成复盘报告');
+    const messages = messagesFor(session.id);
+    const doc = createReportPdf(serializeReport(report), {
+      studentName: req.user!.name,
+      mode: modeLabel(session.mode),
+      startedAt: session.started_at,
+      endedAt: session.ended_at ?? now(),
+      questionCount: messages.filter((item) => item.role === 'user').length,
+      resumeName: session.resume_name ?? '未关联简历',
+    });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(`面试复盘-${session.title}.pdf`)}`,
+    );
+    doc.pipe(res);
+    doc.end();
+  }),
+);
+
+app.delete(
+  '/api/interviews/:id',
+  requireRole('student'),
+  wrap((req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    db.prepare('DELETE FROM interview_session WHERE id = ?').run(session.id);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'interview_delete',
+      targetType: 'interview',
+      targetId: session.id,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/* Admin */
+app.get(
+  '/api/admin/stats',
+  requireRole('operator', 'superadmin'),
+  wrap((_req, res) => {
+    const one = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+    const modeRows = db
+      .prepare('SELECT mode, COUNT(*) AS n FROM interview_session GROUP BY mode')
+      .all() as Array<{ mode: string; n: number }>;
+    const aiRows = db
+      .prepare(
+        "SELECT action, COUNT(*) AS n FROM sys_oper_log WHERE action IN ('ai_call','ai_error') GROUP BY action",
+      )
+      .all() as Array<{ action: string; n: number }>;
+    const daily = db
+      .prepare(
+        `SELECT substr(started_at, 1, 10) AS day, COUNT(*) AS n
+         FROM interview_session
+         WHERE substr(started_at, 1, 10) >= date('now', '-6 days')
+         GROUP BY substr(started_at, 1, 10) ORDER BY day`,
+      )
+      .all();
+    const diagnosisDaily = db
+      .prepare(
+        `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n
+         FROM resume_diagnose_report
+         WHERE substr(created_at, 1, 10) >= date('now', '-6 days')
+         GROUP BY substr(created_at, 1, 10) ORDER BY day`,
+      )
+      .all();
+    const recent = db
+      .prepare(
+        `SELECT id, action, target_type AS targetType, target_id AS targetId, detail, created_at AS createdAt
+         FROM sys_oper_log ORDER BY id DESC LIMIT 8`,
+      )
+      .all();
+    const aiSuccess = aiRows.find((row) => row.action === 'ai_call')?.n ?? 0;
+    const aiFail = aiRows.find((row) => row.action === 'ai_error')?.n ?? 0;
+    res.json({
+      totals: {
+        users: one('SELECT COUNT(*) AS n FROM sys_user'),
+        activeUsers: one("SELECT COUNT(*) AS n FROM sys_user WHERE status = 'active'"),
+        resumes: one('SELECT COUNT(*) AS n FROM resume_info'),
+        diagnoses: one('SELECT COUNT(*) AS n FROM resume_diagnose_report'),
+        interviews: one('SELECT COUNT(*) AS n FROM interview_session'),
+        finished: one("SELECT COUNT(*) AS n FROM interview_session WHERE status = 'finished'"),
+        messages: one('SELECT COUNT(*) AS n FROM interview_message'),
+        avgScore: Math.round(
+          (db.prepare('SELECT AVG(score) AS v FROM interview_report').get() as {
+            v: number | null;
+          }).v ?? 0,
+        ),
+      },
+      modes: modeRows.map((row) => ({
+        name: row.mode === 'tech' ? '技术面' : 'HR 面',
+        value: row.n,
+      })),
+      ai: { success: aiSuccess, failure: aiFail },
+      daily,
+      diagnosisDaily,
+      recent,
+    });
+  }),
+);
+
+app.get(
+  '/api/admin/users',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const q = String(req.query.q ?? '').trim();
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.username, u.name, u.email, u.status, u.created_at AS createdAt,
+          (SELECT COUNT(*) FROM resume_info r WHERE r.user_id = u.id) AS resumeCount,
+          (SELECT COUNT(*) FROM interview_session s WHERE s.user_id = u.id) AS interviewCount,
+          (SELECT GROUP_CONCAT(r.code) FROM sys_role r JOIN sys_user_role ur ON ur.role_id = r.id WHERE ur.user_id = u.id) AS roles
+         FROM sys_user u
+         WHERE (? = '' OR u.username LIKE ? OR u.name LIKE ?)
+         ORDER BY u.id`,
+      )
+      .all(q, `%${q}%`, `%${q}%`) as Array<{
+      id: number;
+      username: string;
+      name: string;
+      email: string;
+      status: string;
+      createdAt: string;
+      resumeCount: number;
+      interviewCount: number;
+      roles: string;
+    }>;
+    res.json({ items: rows.map((row) => ({ ...row, roles: row.roles.split(',') })) });
+  }),
+);
+
+app.patch(
+  '/api/admin/users/:id/status',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status ?? '');
+    if (!['active', 'disabled'].includes(status)) return fail(res, 400, '状态无效');
+    if (id === req.user!.id) return fail(res, 400, '不能禁用当前账号');
+    const target = findUserById(id);
+    if (!target) return fail(res, 404, '用户不存在');
+    if (target.roles.includes('superadmin') && !req.user!.roles.includes('superadmin')) {
+      return fail(res, 403, '只有超级管理员可以操作超级管理员');
+    }
+    db.prepare('UPDATE sys_user SET status = ? WHERE id = ?').run(status, id);
+    if (status === 'disabled') db.prepare('DELETE FROM sys_session WHERE user_id = ?').run(id);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: status === 'disabled' ? 'user_disable' : 'user_enable',
+      targetType: 'user',
+      targetId: id,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+app.get(
+  '/api/admin/logs',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const action = String(req.query.action ?? '').trim();
+    const limit = Math.min(300, Math.max(1, Number(req.query.limit) || 80));
+    const rows = db
+      .prepare(
+        `SELECT id, username, action, target_type AS targetType, target_id AS targetId,
+          detail, ip, created_at AS createdAt
+         FROM sys_oper_log
+         WHERE (? = '' OR action = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(action, action, limit);
+    const actions = db.prepare('SELECT DISTINCT action FROM sys_oper_log ORDER BY action').all();
+    res.json({ items: rows, actions: actions.map((row: any) => row.action) });
+  }),
+);
+
+app.get(
+  '/api/admin/sensitive-words',
+  requireRole('operator', 'superadmin'),
+  wrap((_req, res) => {
+    const items = db
+      .prepare(
+        'SELECT id, word, category, enabled, created_at AS createdAt FROM sys_sensitive_word ORDER BY id DESC',
+      )
+      .all();
+    res.json({ items });
+  }),
+);
+
+app.post(
+  '/api/admin/sensitive-words',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const word = String(req.body?.word ?? '').trim();
+    const category = String(req.body?.category ?? '通用').trim() || '通用';
+    if (!word || word.length > 30) return fail(res, 400, '敏感词长度需为 1-30 字');
+    try {
+      const result = db
+        .prepare(
+          'INSERT INTO sys_sensitive_word (word, category, enabled, created_at) VALUES (?, ?, 1, ?)',
+        )
+        .run(word, category, now());
+      logOperation({
+        userId: req.user!.id,
+        username: req.user!.username,
+        action: 'sensitive_add',
+        targetType: 'sensitive',
+        targetId: Number(result.lastInsertRowid),
+        detail: word,
+        ip: req.ip,
+      });
+      res.status(201).json({ id: Number(result.lastInsertRowid) });
+    } catch {
+      fail(res, 409, '该敏感词已存在');
+    }
+  }),
+);
+
+app.patch(
+  '/api/admin/sensitive-words/:id',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const id = Number(req.params.id);
+    const enabled = req.body?.enabled ? 1 : 0;
+    const word = req.body?.word !== undefined ? String(req.body.word).trim() : undefined;
+    if (word !== undefined && (!word || word.length > 30)) {
+      return fail(res, 400, '敏感词长度需为 1-30 字');
+    }
+    if (word !== undefined) {
+      db.prepare('UPDATE sys_sensitive_word SET word = ?, enabled = ? WHERE id = ?').run(
+        word,
+        enabled,
+        id,
+      );
+    } else {
+      db.prepare('UPDATE sys_sensitive_word SET enabled = ? WHERE id = ?').run(enabled, id);
+    }
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'sensitive_update',
+      targetType: 'sensitive',
+      targetId: id,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+app.delete(
+  '/api/admin/sensitive-words/:id',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    db.prepare('DELETE FROM sys_sensitive_word WHERE id = ?').run(Number(req.params.id));
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'sensitive_delete',
+      targetType: 'sensitive',
+      targetId: Number(req.params.id),
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+app.get(
+  '/api/admin/settings',
+  requireRole('superadmin'),
+  wrap((_req, res) => {
+    const key = getConfig('ai.api_key', '');
+    res.json({
+      settings: {
+        appName: getConfig('app.name', '面见 AI'),
+        maxFileMb: getConfigNumber('file.max_mb', 10),
+        provider: getConfig('ai.provider', 'mock'),
+        baseUrl: getConfig('ai.base_url', 'https://api.openai.com/v1'),
+        model: getConfig('ai.model', 'gpt-4o-mini'),
+        timeoutMs: getConfigNumber('ai.timeout_ms', 30000),
+        mockFailRate: getConfigNumber('ai.mock_fail_rate', 0),
+        maxQuestions: getConfigNumber('interview.max_questions', 10),
+        apiKeySet: Boolean(key),
+        apiKeyMasked: key ? `${key.slice(0, 3)}••••${key.slice(-4)}` : '',
+      },
+    });
+  }),
+);
+
+app.put(
+  '/api/admin/settings',
+  requireRole('superadmin'),
+  wrap((req, res) => {
+    const body = req.body ?? {};
+    const maxFileMb = Number(body.maxFileMb);
+    if (!Number.isFinite(maxFileMb) || maxFileMb < 1 || maxFileMb > 20) {
+      return fail(res, 400, '文件大小需在 1-20MB');
+    }
+    const provider = String(body.provider ?? 'mock');
+    if (!['mock', 'openai'].includes(provider)) return fail(res, 400, 'AI 模式无效');
+    const timeoutMs = Number(body.timeoutMs);
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 5000 || timeoutMs > 120000) {
+      return fail(res, 400, '超时时间需在 5-120 秒');
+    }
+    const mockFailRate = Number(body.mockFailRate ?? 0);
+    if (!Number.isFinite(mockFailRate) || mockFailRate < 0 || mockFailRate > 1) {
+      return fail(res, 400, '模拟故障率需在 0-1 之间');
+    }
+    setConfig('app.name', String(body.appName ?? '面见 AI').slice(0, 30));
+    setConfig('file.max_mb', String(maxFileMb));
+    setConfig('ai.provider', provider);
+    setConfig('ai.base_url', String(body.baseUrl ?? '').trim());
+    setConfig('ai.model', String(body.model ?? 'gpt-4o-mini').trim());
+    setConfig('ai.timeout_ms', String(timeoutMs));
+    setConfig('ai.mock_fail_rate', String(mockFailRate));
+    setConfig('interview.max_questions', String(Number(body.maxQuestions) || 10));
+    if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+      setConfig('ai.api_key', body.apiKey.trim());
+    }
+    if (body.clearApiKey === true) setConfig('ai.api_key', '');
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'settings_update',
+      targetType: 'config',
+      detail: `${provider} / ${maxFileMb}MB`,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'mianjian-api',
+    time: now(),
+    dbBytes: dbFileSize(),
+    ai: isRealAI() ? 'openai' : 'mock',
+  });
+});
+
+/* Static */
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/')) return fail(res, 404, '接口不存在');
+  next();
+});
+
+if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
+  app.use(express.static(CLIENT_DIST));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+}
+
+app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
+  if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
+    return fail(res, 400, '文件不能超过 20MB');
+  }
+  if (error instanceof Error && error.message === '只支持 PDF 文件') {
+    return fail(res, 400, error.message);
+  }
+  if (error instanceof AIError) {
+    return fail(res, error.code === 'timeout' ? 504 : 502, error.message);
+  }
+  console.error(`[${req.method} ${req.path}]`, error);
+  const message =
+    error instanceof Error && error.message && !/SQLITE|stack|at .*\(/i.test(error.message)
+      ? error.message
+      : '服务器处理失败，请稍后重试';
+  fail(res, 500, message);
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`[api] http://${HOST}:${PORT}`);
+  console.log(`[api] ai=${isRealAI() ? 'openai' : 'mock'} db=${dbFileSize()}B`);
+});
