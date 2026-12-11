@@ -37,7 +37,9 @@ import { createDiagnosisPdf, createReportPdf } from './pdf.js';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 4000);
-const HOST = process.env.HOST ?? '127.0.0.1';
+const RAW_HOST = process.env.HOST ?? '127.0.0.1';
+// Railway may provide "::"; force IPv4 binding so the healthcheck can reach it.
+const HOST = RAW_HOST === '::' || RAW_HOST === '[::]' ? '0.0.0.0' : RAW_HOST;
 
 app.disable('x-powered-by');
 app.use(cors());
