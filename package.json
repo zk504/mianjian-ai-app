@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "面见 AI · 模拟面试与简历优化平台",
   "scripts": {
-    "install:all": "npm install --prefix server && npm install --prefix client",
+    "install:all": "npm install --prefix server --include=dev && npm install --prefix client --include=dev",
     "dev": "concurrently -k -n API,WEB -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "build": "npm --prefix client run build",
     "start": "npm --prefix server run start",
