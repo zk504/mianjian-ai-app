@@ -1,3 +1,7 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+
 const TOKEN_KEY = 'mianjian_token';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
@@ -297,6 +301,22 @@ export async function streamInterview(
   }
 }
 
+function safeFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      resolve(result.includes(',') ? result.split(',')[1] : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function downloadWithAuth(url: string, filename: string): Promise<void> {
   const token = getToken();
   const response = await fetch(apiUrl(url), {
@@ -313,14 +333,50 @@ export async function downloadWithAuth(url: string, filename: string): Promise<v
     throw new Error(message);
   }
   const blob = await response.blob();
+  const fileName = safeFileName(filename);
+
+  if (Capacitor.isNativePlatform()) {
+    const base64 = await blobToBase64(blob);
+    const saved = await Filesystem.writeFile({
+      path: `exports/${fileName}`,
+      data: base64,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    await Share.share({
+      title: fileName,
+      url: saved.uri,
+      dialogTitle: '保存或分享 PDF',
+    });
+    return;
+  }
+
+  // Mobile browsers often ignore <a download> for blob URLs. Prefer the
+  // native share sheet when the browser supports sharing files.
+  const nav = navigator as Navigator & {
+    canShare?: (data?: ShareData) => boolean;
+    share?: (data?: ShareData) => Promise<void>;
+  };
+  const file = new File([blob], fileName, { type: 'application/pdf' });
+  if (nav.canShare?.({ files: [file] }) && nav.share) {
+    try {
+      await nav.share({ files: [file], title: fileName });
+      return;
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError') return;
+      // Fall through to download if sharing is unavailable.
+    }
+  }
+
   const objectUrl = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = objectUrl;
-  anchor.download = filename;
+  anchor.download = fileName;
+  anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(objectUrl);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
 
 export interface AdminStats {
