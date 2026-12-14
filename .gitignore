@@ -11,6 +11,7 @@ work/
 .env.*
 !.env.example
 *.apk
+!client/public/downloads/mianjian-ai.apk
 client/android/.gradle/
 client/android/build/
 client/android/app/build/
