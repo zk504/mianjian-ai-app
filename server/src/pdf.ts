@@ -1,12 +1,35 @@
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 import type { InterviewReportData, ResumeDiagnosis } from './ai.js';
 
-const CHINESE_FONT = 'C:\\Windows\\Fonts\\simhei.ttf';
+const BUNDLED_CHINESE_FONT = fileURLToPath(
+  new URL('../assets/fonts/NotoSansCJKsc-Regular.otf', import.meta.url),
+);
+const WINDOWS_FALLBACK_FONT = 'C:\\Windows\\Fonts\\simhei.ttf';
 const CONTENT_LEFT = 52;
 const CONTENT_WIDTH = 491;
 const CONTENT_RIGHT = CONTENT_LEFT + CONTENT_WIDTH;
 const PAGE_BOTTOM = 760;
+
+let cachedFontPath: string | null = null;
+
+function resolveChineseFont(): string {
+  if (cachedFontPath) return cachedFontPath;
+  const candidates = [
+    process.env.PDF_FONT_PATH,
+    BUNDLED_CHINESE_FONT,
+    WINDOWS_FALLBACK_FONT,
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) {
+    throw new Error(
+      '未找到中文字体，请确认 server/assets/fonts/NotoSansCJKsc-Regular.otf 存在，或设置 PDF_FONT_PATH',
+    );
+  }
+  cachedFontPath = found;
+  return found;
+}
 
 function createDoc(title: string, subtitle: string) {
   const doc = new PDFDocument({
@@ -14,10 +37,8 @@ function createDoc(title: string, subtitle: string) {
     margins: { top: 46, left: CONTENT_LEFT, right: 52, bottom: 46 },
     info: { Title: title, Author: '面见 AI' },
   });
-  if (fs.existsSync(CHINESE_FONT)) {
-    doc.registerFont('cn', CHINESE_FONT);
-    doc.font('cn');
-  }
+  doc.registerFont('cn', resolveChineseFont());
+  doc.font('cn');
   doc.fontSize(20).fillColor('#13253d').text(title, CONTENT_LEFT, 46, {
     width: CONTENT_WIDTH,
   });
