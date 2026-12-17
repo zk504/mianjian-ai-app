@@ -17,5 +17,6 @@ client/android/build/
 client/android/app/build/
 client/android/local.properties
 client/android/keystore.properties
+e2e/test-results/
 *.keystore
 *.jks

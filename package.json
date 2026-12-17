@@ -9,12 +9,20 @@
     "build": "npm --prefix client run build",
     "start": "npm --prefix server run start",
     "preview": "npm run build && npm run start",
-    "deploy:build": "npm run install:all && npm run build"
+    "deploy:build": "npm run install:all && npm run build",
+    "test": "npm run test:api",
+    "test:api": "node server/test/api.smoke.mjs",
+    "test:e2e": "node e2e/run.cjs",
+    "test:all": "npm run test:api && npm run test:e2e",
+    "make:test-pdf": "node scripts/make-test-pdf.cjs"
   },
   "dependencies": {
     "concurrently": "^9.2.1"
   },
   "engines": {
     "node": ">=22.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }
