@@ -128,6 +128,12 @@ async function main() {
     check('student login -> token', r.status === 200 && typeof r.json?.token === 'string', r.text);
     const student = r.json.token;
 
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      r = await login('rate_limit_probe', 'wrong-password');
+    }
+    r = await login('rate_limit_probe', 'wrong-password');
+    check('login rate limit -> 429', r.status === 429, String(r.status));
+
     r = await req('/api/auth/me', { token: student });
     check(
       'me returns student role + config',

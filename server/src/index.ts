@@ -53,8 +53,50 @@ function releaseInterviewStream(sessionId: number): void {
   activeInterviewStreams.delete(sessionId);
 }
 
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
+const loginFailures = new Map<string, { count: number; resetAt: number }>();
+function loginFailureKey(req: Request, username: string): string {
+  return `${req.ip}:${username}`;
+}
+function loginBlocked(key: string): number {
+  const entry = loginFailures.get(key);
+  if (!entry) return 0;
+  const remaining = entry.resetAt - Date.now();
+  if (remaining <= 0) {
+    loginFailures.delete(key);
+    return 0;
+  }
+  return entry.count >= LOGIN_MAX_FAILURES ? Math.ceil(remaining / 1000) : 0;
+}
+function recordLoginFailure(key: string): void {
+  const current = loginFailures.get(key);
+  if (!current || current.resetAt <= Date.now()) {
+    loginFailures.set(key, { count: 1, resetAt: Date.now() + LOGIN_WINDOW_MS });
+  } else {
+    current.count += 1;
+  }
+}
+
 app.disable('x-powered-by');
-app.use(cors());
+app.set('trust proxy', 1);
+const CORS_ORIGINS = new Set(
+  (
+    process.env.CORS_ORIGINS ??
+    'http://localhost:5173,http://127.0.0.1:5173,http://localhost,capacitor://localhost,https://mianjian-ai-production-892b849d.up.railway.app'
+  )
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean),
+);
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || CORS_ORIGINS.has(origin)) return callback(null, true);
+      return callback(null, false);
+    },
+  }),
+);
 app.use(express.json({ limit: '3mb' }));
 app.use(authenticate);
 
@@ -485,11 +527,19 @@ app.post(
   wrap((req, res) => {
     const username = String(req.body?.username ?? '').trim();
     const password = String(req.body?.password ?? '');
+    const failureKey = loginFailureKey(req, username);
+    const retryAfter = loginBlocked(failureKey);
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After', String(retryAfter));
+      return fail(res, 429, `登录尝试过多，请 ${retryAfter} 秒后再试`);
+    }
     const user = findUserByUsername(username);
     if (!user || !verifyPassword(password, user.password_hash)) {
+      recordLoginFailure(failureKey);
       return fail(res, 401, '用户名或密码错误');
     }
     if (user.status !== 'active') return fail(res, 403, '账号已被禁用');
+    loginFailures.delete(failureKey);
     const token = issueSession(user.id);
     logOperation({
       userId: user.id,

@@ -110,6 +110,12 @@ function keywordsIn(text: string): string[] {
   return KEYWORDS.filter((word) => source.includes(word.toLowerCase()));
 }
 
+function keywordExistsInText(keyword: string, text: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, '');
+  const target = normalize(keyword);
+  return Boolean(target) && normalize(text).includes(target);
+}
+
 function normalizeWhitespace(text: string): string {
   return text.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 }
@@ -442,7 +448,12 @@ export async function diagnoseResume(input: {
       suggestions: Array.isArray(raw.suggestions)
         ? raw.suggestions.map(String).slice(0, 8)
         : [],
-      keywords: Array.isArray(raw.keywords) ? raw.keywords.map(String).slice(0, 10) : [],
+      keywords: Array.isArray(raw.keywords)
+        ? raw.keywords
+            .map(String)
+            .filter((item) => keywordExistsInText(item, resume))
+            .slice(0, 10)
+        : [],
     };
   }
 
@@ -643,6 +654,9 @@ export async function generateInterviewReport(input: {
         ),
       },
     ]);
+    const actualQuestions = input.history
+      .filter((item) => item.role === 'ai')
+      .map((item) => item.content);
     return {
       score: Math.max(0, Math.min(100, Number(raw.score) || 0)),
       summary: String(raw.summary ?? ''),
@@ -655,8 +669,8 @@ export async function generateInterviewReport(input: {
       highlights: Array.isArray(raw.highlights) ? raw.highlights.map(String).slice(0, 6) : [],
       weaknesses: Array.isArray(raw.weaknesses) ? raw.weaknesses.map(String).slice(0, 6) : [],
       suggestions: Array.isArray(raw.suggestions)
-        ? raw.suggestions.map((item) => ({
-            question: String(item.question ?? ''),
+        ? raw.suggestions.map((item, index) => ({
+            question: actualQuestions[index] ?? String(item.question ?? ''),
             advice: String(item.advice ?? ''),
           }))
         : [],
