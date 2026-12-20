@@ -41,6 +41,18 @@ const RAW_HOST = process.env.HOST ?? '127.0.0.1';
 // Railway may provide "::"; force IPv4 binding so the healthcheck can reach it.
 const HOST = RAW_HOST === '::' || RAW_HOST === '[::]' ? '0.0.0.0' : RAW_HOST;
 
+// One in-flight AI stream per interview. This prevents two tabs/devices from
+// writing interleaved user/AI messages and producing out-of-order history.
+const activeInterviewStreams = new Set<number>();
+function acquireInterviewStream(sessionId: number): boolean {
+  if (activeInterviewStreams.has(sessionId)) return false;
+  activeInterviewStreams.add(sessionId);
+  return true;
+}
+function releaseInterviewStream(sessionId: number): void {
+  activeInterviewStreams.delete(sessionId);
+}
+
 app.disable('x-powered-by');
 app.use(cors());
 app.use(express.json({ limit: '3mb' }));
@@ -886,18 +898,25 @@ app.post(
     if (!session) return fail(res, 404, '面试不存在');
     if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
     if (messagesFor(session.id).length) return fail(res, 409, '面试已开始');
-    const resume = session.resume_id
-      ? resumeForUser(session.resume_id, req.user!.id)
-      : undefined;
-    await streamAnswer({
-      req,
-      res,
-      session,
-      history: [],
-      resumeText: resume?.resume_text ?? '',
-      jdText: resume?.jd_text ?? '',
-      mode: session.mode,
-    });
+    if (!acquireInterviewStream(session.id)) {
+      return fail(res, 409, '当前面试正在生成，请稍候');
+    }
+    try {
+      const resume = session.resume_id
+        ? resumeForUser(session.resume_id, req.user!.id)
+        : undefined;
+      await streamAnswer({
+        req,
+        res,
+        session,
+        history: [],
+        resumeText: resume?.resume_text ?? '',
+        jdText: resume?.jd_text ?? '',
+        mode: session.mode,
+      });
+    } finally {
+      releaseInterviewStream(session.id);
+    }
   }),
 );
 
@@ -927,26 +946,33 @@ app.post(
     const resume = session.resume_id
       ? resumeForUser(session.resume_id, req.user!.id)
       : undefined;
-    const before = messagesFor(session.id);
-    db.prepare(
-      'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
-    ).run(session.id, 'user', content, now());
-    db.prepare('UPDATE interview_session SET last_activity_at = ? WHERE id = ?').run(
-      now(),
-      session.id,
-    );
-    await streamAnswer({
-      req,
-      res,
-      session,
-      history: [
-        ...before.map((item) => ({ role: item.role, content: item.content })),
-        { role: 'user', content },
-      ],
-      resumeText: resume?.resume_text ?? '',
-      jdText: resume?.jd_text ?? '',
-      mode: session.mode,
-    });
+    if (!acquireInterviewStream(session.id)) {
+      return fail(res, 409, '当前面试正在生成，请稍候');
+    }
+    try {
+      const before = messagesFor(session.id);
+      db.prepare(
+        'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
+      ).run(session.id, 'user', content, now());
+      db.prepare('UPDATE interview_session SET last_activity_at = ? WHERE id = ?').run(
+        now(),
+        session.id,
+      );
+      await streamAnswer({
+        req,
+        res,
+        session,
+        history: [
+          ...before.map((item) => ({ role: item.role, content: item.content })),
+          { role: 'user', content },
+        ],
+        resumeText: resume?.resume_text ?? '',
+        jdText: resume?.jd_text ?? '',
+        mode: session.mode,
+      });
+    } finally {
+      releaseInterviewStream(session.id);
+    }
   }),
 );
 
@@ -963,15 +989,22 @@ app.post(
     const resume = session.resume_id
       ? resumeForUser(session.resume_id, req.user!.id)
       : undefined;
-    await streamAnswer({
-      req,
-      res,
-      session,
-      history: messages.map((item) => ({ role: item.role, content: item.content })),
-      resumeText: resume?.resume_text ?? '',
-      jdText: resume?.jd_text ?? '',
-      mode: session.mode,
-    });
+    if (!acquireInterviewStream(session.id)) {
+      return fail(res, 409, '当前面试正在生成，请稍候');
+    }
+    try {
+      await streamAnswer({
+        req,
+        res,
+        session,
+        history: messages.map((item) => ({ role: item.role, content: item.content })),
+        resumeText: resume?.resume_text ?? '',
+        jdText: resume?.jd_text ?? '',
+        mode: session.mode,
+      });
+    } finally {
+      releaseInterviewStream(session.id);
+    }
   }),
 );
 
@@ -982,6 +1015,9 @@ app.post(
     const session = interviewForUser(Number(req.params.id), req.user!.id);
     if (!session) return fail(res, 404, '面试不存在');
     if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    if (activeInterviewStreams.has(session.id)) {
+      return fail(res, 409, '当前面试正在生成，请先等待或停止生成');
+    }
     const messages = messagesFor(session.id);
     if (!messages.some((item) => item.role === 'user')) {
       return fail(res, 400, '至少完成一轮问答后再结束');

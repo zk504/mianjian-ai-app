@@ -348,6 +348,8 @@ ul, ol { margin: 0; padding-left: 18px; }
 .inline-edit { display: flex; flex-direction: column; gap: 9px; margin-top: 14px; }
 .notice { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border-radius: 9px; font-size: 12.5px; }
 .notice.warning { color: var(--amber); background: var(--amber-soft); }
+.history-error { align-items: center; margin-bottom: 12px; }
+.history-error .btn { margin-left: auto; }
 .diagnosis-content { display: flex; flex-direction: column; gap: 20px; }
 .diagnosis-score { display: flex; align-items: center; gap: 22px; }
 .diagnosis-score > div:last-child { min-width: 0; }

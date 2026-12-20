@@ -1,5 +1,5 @@
-import { ArrowRight, MessageSquareText, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowRight, MessageSquareText, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { interviewsApi, type Interview } from '../api';
 import {
@@ -23,18 +23,54 @@ export function HistoryPage() {
   const [items, setItems] = useState<Interview[]>([]);
   const [filter, setFilter] = useState<'all' | 'ongoing' | 'finished'>('all');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [target, setTarget] = useState<Interview | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadSeq = useRef(0);
 
   async function load() {
-    const data = await interviewsApi.list();
-    setItems(data.items);
-    setLoading(false);
+    const seq = ++loadSeq.current;
+    setLoading(true);
+    try {
+      const data = await Promise.race([
+        interviewsApi.list(),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => reject(new Error('请求超时，请检查网络后重试')), 8000);
+        }),
+      ]);
+      if (seq !== loadSeq.current) return;
+      setItems(data.items);
+      setError('');
+    } catch (err) {
+      if (seq !== loadSeq.current) return;
+      setError(err instanceof Error ? err.message : '加载失败，请检查网络后重试');
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }
 
   useEffect(() => {
     void load();
+    const onOnline = () => {
+      void load();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!error) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      if (navigator.onLine && attempts < 5) {
+        attempts += 1;
+        void load();
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
 
   const filtered = useMemo(
     () => items.filter((item) => filter === 'all' || item.status === filter),
@@ -65,6 +101,14 @@ export function HistoryPage() {
         meta={<span>{items.length} 次面试</span>}
         actions={<Button onClick={() => navigate('/app/interview/new')} icon={<MessageSquareText size={16} />}>新建面试</Button>}
       />
+
+      {error ? (
+        <div className="notice warning history-error">
+          <AlertTriangle size={16} />
+          <span>加载失败：{error}</span>
+          <Button variant="secondary" size="sm" onClick={() => void load()}>重试</Button>
+        </div>
+      ) : null}
 
       <div className="filter-row">
         {([

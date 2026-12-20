@@ -285,6 +285,25 @@ async function main() {
     });
     check('second opening -> 409', r.status === 409, String(r.status));
 
+    const concurrent = await Promise.all([
+      fetch(`${base}/api/interviews/${interviewId}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${student}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: '并发消息 A' }),
+      }),
+      fetch(`${base}/api/interviews/${interviewId}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${student}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: '并发消息 B' }),
+      }),
+    ]);
+    const concurrentText = await Promise.all(concurrent.map((item) => item.text()));
+    const concurrentStatuses = concurrent.map((item) => item.status).sort();
+    check(
+      'concurrent messages -> one 200 and one 409',
+      concurrentStatuses[0] === 200 && concurrentStatuses[1] === 409,
+      `${concurrent.map((item) => item.status).join(',')} ${concurrentText.join(' | ').slice(0, 300)}`,
+    );
     r = await req(`/api/interviews/${interviewId}/messages`, {
       method: 'POST',
       token: student,

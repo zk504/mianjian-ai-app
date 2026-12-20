@@ -1,4 +1,7 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from './auth';
 import { AppShell } from './Shell';
 import { Button, Loading } from './ui';
@@ -51,6 +54,39 @@ function NotFound() {
 }
 
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let removeListener: (() => void) | undefined;
+    let cancelled = false;
+    const exitRoutes = ['/', '/login', '/app/home', '/admin/home'];
+
+    void CapacitorApp.addListener('backButton', () => {
+      if (exitRoutes.includes(location.pathname)) {
+        void CapacitorApp.exitApp();
+        return;
+      }
+      if (window.history.length > 1) {
+        navigate(-1);
+      } else {
+        navigate('/app/home', { replace: true });
+      }
+    }).then((listener) => {
+      if (cancelled) {
+        void listener.remove();
+      } else {
+        removeListener = () => void listener.remove();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      removeListener?.();
+    };
+  }, [location.pathname, navigate]);
+
   return (
     <Routes>
       <Route path="/login" element={<Login />} />

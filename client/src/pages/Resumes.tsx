@@ -379,6 +379,7 @@ export function Resumes() {
                         <div>
                           <strong>岗位匹配度</strong>
                           <p>{diagnosis.summary}</p>
+                          <span className="field-label">简历关键词</span>
                           <div className="keyword-row">
                             {diagnosis.keywords.slice(0, 8).map((word) => (
                               <Badge tone="blue" key={word}>{word}</Badge>
