@@ -16,6 +16,7 @@ import {
   type Interview,
   type Message,
 } from '../api';
+import { useAuth } from '../auth';
 import {
   Badge,
   Button,
@@ -32,6 +33,8 @@ export function InterviewChat() {
   const interviewId = Number(id);
   const navigate = useNavigate();
   const toast = useToast();
+  const { config } = useAuth();
+  const maxQuestions = config?.maxQuestions ?? 0;
   const [session, setSession] = useState<Interview | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -184,6 +187,7 @@ export function InterviewChat() {
   async function send() {
     const content = input.trim();
     if (!content || streaming || !session || session.status !== 'ongoing') return;
+    if (maxQuestions > 0 && userRounds >= maxQuestions) return;
     const temp: Message = {
       id: -Date.now(),
       sessionId: interviewId,
@@ -237,6 +241,8 @@ export function InterviewChat() {
     (messages.length === 0 || messages[messages.length - 1]?.role === 'user');
   const canRetry = needsRetry;
   const userRounds = messages.filter((item) => item.role === 'user').length;
+  const limitReached =
+    !finished && !streaming && maxQuestions > 0 && userRounds >= maxQuestions;
 
   return (
     <div className="chat-page">
@@ -319,6 +325,11 @@ export function InterviewChat() {
             <div className="chat-finished">
               <span>面试已结束，输入已锁定</span>
               <Button size="sm" onClick={() => navigate(`/app/report/${interviewId}`)}>查看复盘报告</Button>
+            </div>
+          ) : limitReached ? (
+            <div className="chat-finished">
+              <span>已达到本场面试问题上限（{maxQuestions} 轮）</span>
+              <Button size="sm" onClick={() => setEndOpen(true)}>结束并生成报告</Button>
             </div>
           ) : (
             <div className="composer">

@@ -431,6 +431,7 @@ export interface Settings {
   baseUrl: string;
   model: string;
   timeoutMs: number;
+  streamIdleTimeoutMs: number;
   mockFailRate: number;
   maxQuestions: number;
   apiKeySet: boolean;

@@ -474,6 +474,7 @@ export function AdminSettings() {
         baseUrl: settings.baseUrl,
         model: settings.model,
         timeoutMs: settings.timeoutMs,
+        streamIdleTimeoutMs: settings.streamIdleTimeoutMs,
         mockFailRate: settings.mockFailRate,
         maxQuestions: settings.maxQuestions,
         apiKey,
@@ -530,6 +531,9 @@ export function AdminSettings() {
           <div className="card-head"><h2>容错</h2></div>
           <Field label="超时时间（毫秒）">
             <input className="input" type="number" min={5000} max={120000} step={1000} value={settings.timeoutMs} onChange={(event) => update('timeoutMs', Number(event.target.value))} />
+          </Field>
+          <Field label="流式空闲超时（毫秒）">
+            <input className="input" type="number" min={1000} max={60000} step={1000} value={settings.streamIdleTimeoutMs} onChange={(event) => update('streamIdleTimeoutMs', Number(event.target.value))} />
           </Field>
           <Field label="模拟接口故障率">
             <input className="input" type="number" min={0} max={1} step={0.05} value={settings.mockFailRate} onChange={(event) => update('mockFailRate', Number(event.target.value))} />

@@ -411,6 +411,85 @@ async function main() {
     });
     check('invalid settings -> 400', r.status === 400, String(r.status));
 
+    const baseSettings = {
+      appName: '面见 AI',
+      maxFileMb: 10,
+      provider: 'mock',
+      baseUrl: '',
+      model: 'gpt-4o-mini',
+      timeoutMs: 30000,
+      streamIdleTimeoutMs: 6000,
+      mockFailRate: 0,
+      maxQuestions: 1,
+    };
+    r = await req('/api/admin/settings', {
+      method: 'PUT',
+      token: superadmin,
+      body: { ...baseSettings, maxQuestions: 0 },
+    });
+    check('maxQuestions out of range -> 400', r.status === 400, String(r.status));
+
+    r = await req('/api/admin/settings', {
+      method: 'PUT',
+      token: superadmin,
+      body: { ...baseSettings, streamIdleTimeoutMs: 500 },
+    });
+    check('stream idle timeout out of range -> 400', r.status === 400, String(r.status));
+
+    r = await req('/api/admin/settings', {
+      method: 'PUT',
+      token: superadmin,
+      body: baseSettings,
+    });
+    check('valid settings save -> 200', r.status === 200, r.text);
+
+    r = await req('/api/admin/settings', { token: superadmin });
+    check(
+      'settings expose maxQuestions + streamIdleTimeoutMs',
+      r.status === 200 &&
+        r.json?.settings?.maxQuestions === 1 &&
+        r.json?.settings?.streamIdleTimeoutMs === 6000,
+      r.text,
+    );
+
+    // maxQuestions enforcement: with limit 1, the second answer must be rejected.
+    r = await req('/api/interviews', {
+      method: 'POST',
+      token: student,
+      body: { resumeId, mode: 'hr' },
+    });
+    const limitedInterviewId = r.json?.item?.id;
+    check('create limited interview 201', r.status === 201 && limitedInterviewId > 0, r.text);
+    await fetch(`${base}/api/interviews/${limitedInterviewId}/opening`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    }).then((res) => res.text());
+    let limitedRes = await fetch(`${base}/api/interviews/${limitedInterviewId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '第一轮回答：我负责校园招聘平台的简历模块开发。' }),
+    });
+    await limitedRes.text();
+    check('first answer within limit -> 200', limitedRes.status === 200, String(limitedRes.status));
+    r = await req(`/api/interviews/${limitedInterviewId}/messages`, {
+      method: 'POST',
+      token: student,
+      body: { content: '第二轮回答：超过上限应被拒绝。' },
+    });
+    check(
+      'answer beyond maxQuestions -> 400 with limit message',
+      r.status === 400 && String(r.json?.message ?? '').includes('上限'),
+      `${r.status} ${r.text}`,
+    );
+
+    r = await req('/api/admin/settings', {
+      method: 'PUT',
+      token: superadmin,
+      body: { ...baseSettings, streamIdleTimeoutMs: 5000, maxQuestions: 10 },
+    });
+    check('restore default settings', r.status === 200, r.text);
+
     r = await req('/api/admin/logs', { token: superadmin });
     check('admin logs readable', r.status === 200, r.text);
 

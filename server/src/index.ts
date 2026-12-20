@@ -993,6 +993,15 @@ app.post(
       });
       return fail(res, 400, '消息包含敏感内容，请修改后发送');
     }
+    const maxQuestions = Math.max(1, Math.floor(getConfigNumber('interview.max_questions', 10)));
+    const answeredRounds = messagesFor(session.id).filter((item) => item.role === 'user').length;
+    if (answeredRounds >= maxQuestions) {
+      return fail(
+        res,
+        400,
+        `已达到本场面试问题上限（${maxQuestions} 轮），请结束面试生成复盘报告`,
+      );
+    }
     const resume = session.resume_id
       ? resumeForUser(session.resume_id, req.user!.id)
       : undefined;
@@ -1427,6 +1436,7 @@ app.get(
         baseUrl: getConfig('ai.base_url', 'https://api.openai.com/v1'),
         model: getConfig('ai.model', 'gpt-4o-mini'),
         timeoutMs: getConfigNumber('ai.timeout_ms', 30000),
+        streamIdleTimeoutMs: getConfigNumber('ai.stream_idle_timeout_ms', 5000),
         mockFailRate: getConfigNumber('ai.mock_fail_rate', 0),
         maxQuestions: getConfigNumber('interview.max_questions', 10),
         apiKeySet: Boolean(key),
@@ -1455,14 +1465,30 @@ app.put(
     if (!Number.isFinite(mockFailRate) || mockFailRate < 0 || mockFailRate > 1) {
       return fail(res, 400, '模拟故障率需在 0-1 之间');
     }
+    const maxQuestions = Number(body.maxQuestions ?? 10);
+    if (!Number.isInteger(maxQuestions) || maxQuestions < 1 || maxQuestions > 30) {
+      return fail(res, 400, '单场面试问题上限需为 1-30 的整数');
+    }
+    const streamIdleTimeoutMs =
+      body.streamIdleTimeoutMs === undefined
+        ? getConfigNumber('ai.stream_idle_timeout_ms', 5000)
+        : Number(body.streamIdleTimeoutMs);
+    if (
+      !Number.isFinite(streamIdleTimeoutMs) ||
+      streamIdleTimeoutMs < 1000 ||
+      streamIdleTimeoutMs > 60000
+    ) {
+      return fail(res, 400, '流式空闲超时需在 1000-60000 毫秒');
+    }
     setConfig('app.name', String(body.appName ?? '面见 AI').slice(0, 30));
     setConfig('file.max_mb', String(maxFileMb));
     setConfig('ai.provider', provider);
     setConfig('ai.base_url', String(body.baseUrl ?? '').trim());
     setConfig('ai.model', String(body.model ?? 'gpt-4o-mini').trim());
     setConfig('ai.timeout_ms', String(timeoutMs));
+    setConfig('ai.stream_idle_timeout_ms', String(streamIdleTimeoutMs));
     setConfig('ai.mock_fail_rate', String(mockFailRate));
-    setConfig('interview.max_questions', String(Number(body.maxQuestions) || 10));
+    setConfig('interview.max_questions', String(maxQuestions));
     if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
       setConfig('ai.api_key', body.apiKey.trim());
     }

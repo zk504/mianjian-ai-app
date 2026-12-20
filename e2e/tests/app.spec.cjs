@@ -178,6 +178,75 @@ test('后台：运营权限、用户、日志、敏感词、超管设置', async
   expect(pageErrors, '页面未捕获异常').toEqual([]);
 });
 
+test('面试问题上限：达到上限后锁定输入并提示结束', async ({ page, request }) => {
+  const base = process.env.E2E_BASE_URL;
+  const jsonHeaders = { 'Content-Type': 'application/json' };
+
+  const superLogin = await request.post(`${base}/api/auth/login`, {
+    data: { username: 'superadmin', password: 'Super@123' },
+  });
+  const superToken = (await superLogin.json()).token;
+  const settings = {
+    appName: '面见 AI',
+    maxFileMb: 10,
+    provider: 'mock',
+    baseUrl: '',
+    model: 'gpt-4o-mini',
+    timeoutMs: 30000,
+    streamIdleTimeoutMs: 5000,
+    mockFailRate: 0,
+    maxQuestions: 1,
+  };
+  const saveSettings = async (payload) => {
+    const res = await request.put(`${base}/api/admin/settings`, {
+      headers: { ...jsonHeaders, Authorization: `Bearer ${superToken}` },
+      data: payload,
+    });
+    expect(res.ok()).toBeTruthy();
+  };
+
+  await saveSettings(settings);
+  try {
+    const studentLogin = await request.post(`${base}/api/auth/login`, {
+      data: { username: 'student2', password: 'Student@123' },
+    });
+    const studentToken = (await studentLogin.json()).token;
+    const resumeRes = await request.post(`${base}/api/resumes/manual`, {
+      headers: { ...jsonHeaders, Authorization: `Bearer ${studentToken}` },
+      data: { resumeText: LONG_TEXT, targetRole: '前端开发工程师', fileName: `上限测试-${Date.now()}.pdf` },
+    });
+    expect(resumeRes.ok()).toBeTruthy();
+    const resumeId = (await resumeRes.json()).item.id;
+    const interviewRes = await request.post(`${base}/api/interviews`, {
+      headers: { ...jsonHeaders, Authorization: `Bearer ${studentToken}` },
+      data: { resumeId, mode: 'tech' },
+    });
+    expect(interviewRes.ok()).toBeTruthy();
+    const interviewId = (await interviewRes.json()).item.id;
+
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+
+    await login(page, 'student2', 'Student@123');
+    await page.goto(`/app/interview/${interviewId}`);
+    await expect(page.locator('.composer-input')).toBeEnabled({ timeout: 30000 });
+    await page.locator('.composer-input').fill('我在实习中负责简历模块，使用 React 和 Express。');
+    await page.getByRole('button', { name: '发送' }).click();
+    await expect(page.locator('.message-ai .bubble')).toHaveCount(2, { timeout: 30000 });
+    await expect(page.getByText('已达到本场面试问题上限（1 轮）')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.composer-input')).toHaveCount(0);
+    await page.locator('.chat-finished').getByRole('button', { name: '结束并生成报告' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: '结束并生成报告' }).click();
+    await page.waitForURL(/\/app\/report\/\d+/, { timeout: 60000 });
+
+    expect(pageErrors, '页面未捕获异常').toEqual([]);
+  } finally {
+    await saveSettings({ ...settings, maxQuestions: 10 });
+  }
+});
+
 test('权限跳转与注册', async ({ page }) => {
   await login(page, 'student1', 'Student@123');
   await page.goto('/admin/home');
