@@ -207,7 +207,8 @@ export const resumesApi = {
 };
 
 export const interviewsApi = {
-  list: () => request<{ items: Interview[] }>('/api/interviews'),
+  list: (signal?: AbortSignal) =>
+    request<{ items: Interview[] }>('/api/interviews', { signal }),
   get: (id: number) => request<{ item: Interview }>(`/api/interviews/${id}`),
   create: (resumeId: number, mode: 'tech' | 'hr') =>
     request<{ item: Interview }>('/api/interviews', {

@@ -27,50 +27,76 @@ export function HistoryPage() {
   const [target, setTarget] = useState<Interview | null>(null);
   const [busy, setBusy] = useState(false);
   const loadSeq = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryCountRef = useRef(0);
 
-  async function load() {
+  function clearRetryTimer() {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }
+
+  async function load(manual = false) {
+    clearRetryTimer();
+    if (manual) retryCountRef.current = 0;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++loadSeq.current;
     setLoading(true);
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-      const data = await Promise.race([
-        interviewsApi.list(),
-        new Promise<never>((_, reject) => {
-          window.setTimeout(() => reject(new Error('请求超时，请检查网络后重试')), 8000);
-        }),
-      ]);
+      const data = await interviewsApi.list(controller.signal);
       if (seq !== loadSeq.current) return;
       setItems(data.items);
       setError('');
+      retryCountRef.current = 0;
     } catch (err) {
       if (seq !== loadSeq.current) return;
-      setError(err instanceof Error ? err.message : '加载失败，请检查网络后重试');
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      setError(
+        aborted
+          ? '请求超时，请检查网络后重试'
+          : err instanceof Error
+            ? err.message
+            : '加载失败，请检查网络后重试',
+      );
+      // Backoff retries are scheduled only after the previous request has
+      // finished, so timed-out fetches cannot pile up and queue new ones.
+      if (retryCountRef.current < 4) {
+        const delays = [2000, 4000, 8000, 15000];
+        const delay = delays[retryCountRef.current];
+        retryCountRef.current += 1;
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          void load();
+        }, delay);
+      }
     } finally {
-      if (seq === loadSeq.current) setLoading(false);
+      window.clearTimeout(timeout);
+      if (seq === loadSeq.current) {
+        setLoading(false);
+        abortRef.current = null;
+      }
     }
   }
 
   useEffect(() => {
     void load();
     const onOnline = () => {
-      void load();
+      void load(true);
     };
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      clearRetryTimer();
+      loadSeq.current += 1;
+      abortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (!error) return;
-    let attempts = 0;
-    const timer = window.setInterval(() => {
-      if (navigator.onLine && attempts < 5) {
-        attempts += 1;
-        void load();
-      }
-    }, 3000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [error]);
 
   const filtered = useMemo(
     () => items.filter((item) => filter === 'all' || item.status === filter),
@@ -106,7 +132,7 @@ export function HistoryPage() {
         <div className="notice warning history-error">
           <AlertTriangle size={16} />
           <span>加载失败：{error}</span>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>重试</Button>
+          <Button variant="secondary" size="sm" onClick={() => void load(true)}>重试</Button>
         </div>
       ) : null}
 
