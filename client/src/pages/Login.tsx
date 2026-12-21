@@ -36,12 +36,6 @@ export function Login() {
     }
   }
 
-  function fill(account: string, pass: string) {
-    setTab('login');
-    setUsername(account);
-    setPassword(pass);
-  }
-
   return (
     <div className="login-page">
       <section className="login-card">
@@ -106,13 +100,6 @@ export function Login() {
             {tab === 'login' ? '登录' : '创建账号'}
           </Button>
         </form>
-
-        <div className="demo-accounts">
-          <span>演示账号</span>
-          <button onClick={() => fill('student1', 'Student@123')}>学生</button>
-          <button onClick={() => fill('operator', 'Operator@123')}>运营</button>
-          <button onClick={() => fill('superadmin', 'Super@123')}>超级管理员</button>
-        </div>
       </section>
 
     </div>
