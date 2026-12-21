@@ -386,7 +386,7 @@ export function seedDatabase(): void {
     ['ai.base_url', 'https://api.openai.com/v1'],
     ['ai.api_key', ''],
     ['ai.model', 'gpt-4o-mini'],
-    ['ai.timeout_ms', '30000'],
+    ['ai.timeout_ms', '60000'],
     ['ai.stream_idle_timeout_ms', '5000'],
     ['ai.mock_fail_rate', '0'],
     ['interview.max_questions', '10'],
@@ -399,6 +399,10 @@ export function seedDatabase(): void {
   // Migrate the previous 12s default to the 5s test/user-facing default.
   db.prepare(
     "UPDATE sys_config SET value = '5000', updated_at = ? WHERE key = 'ai.stream_idle_timeout_ms' AND value = '12000'",
+  ).run(now());
+  // Reports with long interview history can take close to 30s; give them headroom.
+  db.prepare(
+    "UPDATE sys_config SET value = '60000', updated_at = ? WHERE key = 'ai.timeout_ms' AND value = '30000'",
   ).run(now());
 
   const wordCount = db.prepare('SELECT COUNT(*) AS n FROM sys_sensitive_word').get() as {

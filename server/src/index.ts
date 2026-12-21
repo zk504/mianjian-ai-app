@@ -1132,6 +1132,15 @@ app.post(
     logOperation({
       userId: req.user!.id,
       username: req.user!.username,
+      action: 'ai_call',
+      targetType: 'report',
+      targetId: session.id,
+      detail: `report ${Date.now() - started}ms`,
+      ip: req.ip,
+    });
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
       action: 'interview_end',
       targetType: 'interview',
       targetId: session.id,
