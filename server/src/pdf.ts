@@ -146,10 +146,32 @@ function scoreCard(
   doc.y = y + 102;
 }
 
+function formatPdfExportTime(): string {
+  return new Date()
+    .toLocaleString('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    })
+    .replace(/\//g, '-');
+}
+
 function footer(doc: PDFKit.PDFDocument, text: string): void {
   ensureSpace(doc, 32);
-  doc.fontSize(8.5).fillColor('#93a1b1').text(text, CONTENT_LEFT, doc.y + 10, {
+  const y = doc.y + 10;
+  doc.fontSize(8.5).fillColor('#93a1b1').text(text, CONTENT_LEFT, y, {
+    width: CONTENT_WIDTH - 175,
+    lineBreak: false,
+  });
+  doc.fontSize(8).fillColor('#a5b1bf').text(`导出时间：${formatPdfExportTime()}`, CONTENT_LEFT, y, {
     width: CONTENT_WIDTH,
+    align: 'right',
+    lineBreak: false,
   });
 }
 

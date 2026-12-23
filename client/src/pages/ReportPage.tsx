@@ -42,10 +42,29 @@ export function ReportPage() {
   async function exportPdf() {
     if (!item?.report) return;
     try {
-      await downloadWithAuth(`/api/interviews/${item.id}/report.pdf`, `面试复盘-${item.title}.pdf`);
+      const now = new Date();
+      const pad = (value: number) => String(value).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const safeTitle = item.title.replace(/[\\/:*?"<>|]/g, '-');
+      await downloadWithAuth(
+        `/api/interviews/${item.id}/report.pdf`,
+        `面试复盘-${safeTitle}-${stamp}.pdf`,
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '导出失败');
     }
+  }
+
+  function reportTime(value: string): string {
+    return new Date(value).toLocaleString('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
   }
 
   if (loading) return <Loading />;
@@ -158,6 +177,7 @@ export function ReportPage() {
       <div className="report-foot">
         <Sparkles size={15} />
         <span>报告仅用于个人复盘</span>
+        <span className="report-foot-time">生成时间：{reportTime(report.createdAt)}</span>
       </div>
     </>
   );
