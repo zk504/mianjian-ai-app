@@ -330,34 +330,38 @@ export function InterviewChat() {
           </div>
         </div>
         <div className="chat-head-actions">
-          <span className="chat-timer"><Clock3 size={14} /> {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</span>
-          {finished ? (
-            <Button icon={<FileText size={16} />} onClick={() => navigate(`/app/report/${interviewId}`)}>
-              查看报告
-            </Button>
-          ) : (
-            <>
-              {!streaming ? (
-                <Button
-                  variant="secondary"
-                  className="btn-stop-session"
-                  icon={paused ? <Play size={14} /> : <Pause size={14} />}
-                  onClick={() => void togglePause()}
-                  loading={pauseBusy}
-                  aria-label={paused ? '继续面试' : '暂停面试'}
-                  title={paused ? '继续面试计时' : '暂停面试，计时停止'}
-                >
-                  {paused ? '继续' : '停止'}
+          <div className="chat-head-status">
+            <span className="chat-timer"><Clock3 size={14} /> {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}</span>
+          </div>
+          <div className="chat-head-buttons">
+            {finished ? (
+              <Button icon={<FileText size={16} />} onClick={() => navigate(`/app/report/${interviewId}`)}>
+                查看报告
+              </Button>
+            ) : (
+              <>
+                {!streaming ? (
+                  <Button
+                    variant="secondary"
+                    className="btn-stop-session"
+                    icon={paused ? <Play size={14} /> : <Pause size={14} />}
+                    onClick={() => void togglePause()}
+                    loading={pauseBusy}
+                    aria-label={paused ? '继续面试' : '暂停面试'}
+                    title={paused ? '继续面试计时' : '暂停面试，计时停止'}
+                  >
+                    {paused ? '继续' : '停止'}
+                  </Button>
+                ) : null}
+                <Button variant="ghost" className="btn-exit-session" icon={<LogOut size={14} />} onClick={() => void pauseAndExit()}>
+                  退出
                 </Button>
-              ) : null}
-              <Button variant="ghost" className="btn-exit-session" icon={<LogOut size={14} />} onClick={() => void pauseAndExit()}>
-                退出
-              </Button>
-              <Button variant="danger" icon={<Square size={14} />} onClick={() => setEndOpen(true)} disabled={streaming || userRounds === 0}>
-                结束面试
-              </Button>
-            </>
-          )}
+                <Button variant="danger" icon={<Square size={14} />} onClick={() => setEndOpen(true)} disabled={streaming || userRounds === 0}>
+                  结束面试
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
