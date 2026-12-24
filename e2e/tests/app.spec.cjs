@@ -99,7 +99,18 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
     { timeout: 30000 },
   );
   await expect(page.locator('.composer-input')).toBeEnabled({ timeout: 30000 });
+  await expect(page.getByText('面试已开始')).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, '03-interview.png'), fullPage: true });
+
+  await page.getByRole('button', { name: '暂停面试' }).click();
+  await expect(page.getByRole('button', { name: '继续面试' })).toBeVisible();
+  await expect(page.getByText('面试已暂停，计时已停止')).toBeVisible();
+  await expect(page.getByRole('button', { name: '退出', exact: true })).toBeVisible();
+  const pausedTimer = await page.locator('.chat-timer').innerText();
+  await page.waitForTimeout(1500);
+  expect(await page.locator('.chat-timer').innerText()).toBe(pausedTimer);
+  await page.getByRole('button', { name: '继续面试' }).click();
+  await expect(page.getByRole('button', { name: '暂停面试' })).toBeVisible();
 
   await page.locator('.composer-input').fill(
     '我在实习中负责简历模块，使用 React 和 Express，优化后查询耗时降低 40%。',

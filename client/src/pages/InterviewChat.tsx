@@ -3,7 +3,9 @@ import {
   ArrowUp,
   Clock3,
   FileText,
+  LogOut,
   Pause,
+  Play,
   RotateCcw,
   Square,
   Sparkles,
@@ -44,6 +46,7 @@ export function InterviewChat() {
   const [error, setError] = useState('');
   const [endOpen, setEndOpen] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [pauseBusy, setPauseBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [notFound, setNotFound] = useState('');
   const startedRef = useRef<string | null>(null);
@@ -68,16 +71,8 @@ export function InterviewChat() {
     setLoading(true);
     interviewsApi
       .get(interviewId)
-      .then(async (data) => {
-        let loaded = data.item;
-        if (loaded.status === 'ongoing') {
-          try {
-            const resumed = await interviewsApi.resume(interviewId);
-            loaded = resumed.item;
-          } catch {
-            /* keep loaded session */
-          }
-        }
+      .then((data) => {
+        const loaded = data.item;
         if (cancelled) return;
         setSession(loaded);
         const loadedMessages = loaded.messages ?? [];
@@ -167,6 +162,18 @@ export function InterviewChat() {
           },
           onError: (streamError) => {
             if (controller.signal.aborted) return;
+            if (path === 'opening' && streamError.message === '面试已开始') {
+              setError('');
+              void interviewsApi
+                .get(interviewId)
+                .then((data) => {
+                  if (controller.signal.aborted) return;
+                  setSession(data.item);
+                  setMessages(data.item.messages ?? []);
+                })
+                .catch(() => undefined);
+              return;
+            }
             failed = true;
             setError(streamError.message);
           },
@@ -210,7 +217,7 @@ export function InterviewChat() {
 
   async function send() {
     const content = input.trim();
-    if (!content || streaming || !session || session.status !== 'ongoing') return;
+    if (!content || streaming || paused || !session || session.status !== 'ongoing') return;
     if (maxQuestions > 0 && userRounds >= maxQuestions) return;
     const temp: Message = {
       id: -Date.now(),
@@ -255,6 +262,26 @@ export function InterviewChat() {
     }
   }
 
+  async function togglePause() {
+    if (!session || session.status !== 'ongoing' || pauseBusy) return;
+    setPauseBusy(true);
+    const wasPaused = Boolean(session.paused);
+    try {
+      const data = wasPaused
+        ? await interviewsApi.resume(interviewId)
+        : await interviewsApi.pause(interviewId);
+      setSession((current) => (current ? { ...current, ...data.item } : data.item));
+      if (wasPaused && messages.length === 0 && startedRef.current !== String(interviewId)) {
+        startedRef.current = String(interviewId);
+        void runStream('opening', {});
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setPauseBusy(false);
+    }
+  }
+
   async function pauseAndExit() {
     try {
       await interviewsApi.pause(interviewId);
@@ -275,6 +302,7 @@ export function InterviewChat() {
   }
 
   const finished = session.status === 'finished';
+  const paused = !finished && Boolean(session.paused ?? !session.activeSince);
   const needsRetry =
     !streaming &&
     Boolean(error) &&
@@ -282,13 +310,13 @@ export function InterviewChat() {
   const canRetry = needsRetry;
   const userRounds = messages.filter((item) => item.role === 'user').length;
   const limitReached =
-    !finished && !streaming && maxQuestions > 0 && userRounds >= maxQuestions;
+    !finished && !paused && !streaming && maxQuestions > 0 && userRounds >= maxQuestions;
 
   return (
     <div className="chat-page">
       <div className="chat-head">
         <div className="chat-head-left">
-          <button className="icon-btn" onClick={() => navigate('/app/history')} aria-label="返回">
+          <button className="icon-btn" onClick={() => void pauseAndExit()} aria-label="暂停并退出">
             <ArrowLeft size={18} />
           </button>
           <div>
@@ -313,14 +341,18 @@ export function InterviewChat() {
                 <Button
                   variant="secondary"
                   className="btn-stop-session"
-                  icon={<Pause size={14} />}
-                  onClick={() => void pauseAndExit()}
-                  aria-label="暂停并退出面试"
-                  title="暂停并退出，保留进度，不生成报告"
+                  icon={paused ? <Play size={14} /> : <Pause size={14} />}
+                  onClick={() => void togglePause()}
+                  loading={pauseBusy}
+                  aria-label={paused ? '继续面试' : '暂停面试'}
+                  title={paused ? '继续面试计时' : '暂停面试，计时停止'}
                 >
-                  停止
+                  {paused ? '继续' : '停止'}
                 </Button>
               ) : null}
+              <Button variant="ghost" icon={<LogOut size={14} />} onClick={() => void pauseAndExit()}>
+                退出
+              </Button>
               <Button variant="danger" icon={<Square size={14} />} onClick={() => setEndOpen(true)} disabled={streaming || userRounds === 0}>
                 结束面试
               </Button>
@@ -365,6 +397,10 @@ export function InterviewChat() {
             <div className="chat-finished">
               <span>面试已结束，输入已锁定</span>
               <Button size="sm" onClick={() => navigate(`/app/report/${interviewId}`)}>查看复盘报告</Button>
+            </div>
+          ) : paused ? (
+            <div className="chat-finished">
+              <span>面试已暂停，计时已停止</span>
             </div>
           ) : limitReached ? (
             <div className="chat-finished">
