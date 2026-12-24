@@ -350,7 +350,7 @@ export function InterviewChat() {
                   {paused ? '继续' : '停止'}
                 </Button>
               ) : null}
-              <Button variant="ghost" icon={<LogOut size={14} />} onClick={() => void pauseAndExit()}>
+              <Button variant="ghost" className="btn-exit-session" icon={<LogOut size={14} />} onClick={() => void pauseAndExit()}>
                 退出
               </Button>
               <Button variant="danger" icon={<Square size={14} />} onClick={() => setEndOpen(true)} disabled={streaming || userRounds === 0}>

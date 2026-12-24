@@ -222,6 +222,8 @@ ul, ol { margin: 0; padding-left: 18px; }
 .btn-danger { color: #fff; background: var(--red); }
 .btn-stop-session { color: #8a5a14; background: #fff8e8; border-color: #e4c98f; }
 .btn-stop-session:hover:not(:disabled) { color: #6f460c; background: #fff1cf; border-color: #d7b66f; }
+.btn-exit-session { color: #2d4e6e; background: #eef4fb; border-color: #cfddea; }
+.btn-exit-session:hover:not(:disabled) { color: #1d3a57; background: #e2edf8; border-color: #aebfd6; }
 .btn.full, .full { width: 100%; }
 .icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 9px; color: var(--muted); background: transparent; }
 .icon-btn:hover { color: var(--ink); background: var(--surface-2); }
@@ -540,7 +542,9 @@ ul, ol { margin: 0; padding-left: 18px; }
   .history-card { flex-direction: column; align-items: stretch; }
   .history-actions { justify-content: flex-end; }
   .chat-head { flex-direction: column; }
-  .chat-head-actions { width: 100%; justify-content: space-between; }
+  .chat-head-actions { width: 100%; max-width: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+  .chat-head-actions .chat-timer { flex: 0 0 auto; }
+  .chat-head-actions .btn { flex: 0 0 auto; padding: 7px 10px; }
   .messages { min-height: 380px; max-height: calc(100vh - 360px); padding: 14px; }
   .message-body { max-width: 85%; }
   .chat-main { border-radius: 12px; }
