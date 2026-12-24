@@ -68,20 +68,29 @@ export function InterviewChat() {
     setLoading(true);
     interviewsApi
       .get(interviewId)
-      .then((data) => {
+      .then(async (data) => {
+        let loaded = data.item;
+        if (loaded.status === 'ongoing') {
+          try {
+            const resumed = await interviewsApi.resume(interviewId);
+            loaded = resumed.item;
+          } catch {
+            /* keep loaded session */
+          }
+        }
         if (cancelled) return;
-        setSession(data.item);
-        const loadedMessages = data.item.messages ?? [];
+        setSession(loaded);
+        const loadedMessages = loaded.messages ?? [];
         setMessages(loadedMessages);
         if (
-          data.item.status === 'ongoing' &&
+          loaded.status === 'ongoing' &&
           loadedMessages.length > 0 &&
           loadedMessages[loadedMessages.length - 1]?.role === 'user'
         ) {
           setError('上一条回答未完成，可重试');
         }
         if (
-          data.item.status === 'ongoing' &&
+          loaded.status === 'ongoing' &&
           loadedMessages.length === 0 &&
           startedRef.current !== String(interviewId)
         ) {
@@ -104,13 +113,28 @@ export function InterviewChat() {
   }, [interviewId]);
 
   useEffect(() => {
-    if (!session?.startedAt || session.status !== 'ongoing') return;
-    const start = new Date(session.startedAt).getTime();
-    const timer = window.setInterval(() => {
-      setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
-    }, 1000);
+    const base = Math.max(0, session?.elapsedMs ?? 0);
+    if (
+      !session ||
+      session.status !== 'ongoing' ||
+      ending ||
+      !session.activeSince
+    ) {
+      setElapsed(Math.floor(base / 1000));
+      return;
+    }
+    const activeStart = Date.parse(session.activeSince);
+    if (!Number.isFinite(activeStart)) {
+      setElapsed(Math.floor(base / 1000));
+      return;
+    }
+    const tick = () => {
+      setElapsed(Math.max(0, Math.floor((base + Date.now() - activeStart) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [session?.startedAt, session?.status]);
+  }, [session?.status, session?.elapsedMs, session?.activeSince, ending]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' });
@@ -219,9 +243,25 @@ export function InterviewChat() {
       navigate(`/app/report/${interviewId}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '生成报告失败');
+      try {
+        const data = await interviewsApi.get(interviewId);
+        setSession(data.item);
+        setMessages(data.item.messages ?? []);
+      } catch {
+        /* keep current state */
+      }
     } finally {
       setEnding(false);
     }
+  }
+
+  async function pauseAndExit() {
+    try {
+      await interviewsApi.pause(interviewId);
+    } catch {
+      /* still leave the page */
+    }
+    navigate('/app/history');
   }
 
   if (loading) return <Loading text="正在加载面试" />;
@@ -274,9 +314,9 @@ export function InterviewChat() {
                   variant="secondary"
                   className="btn-stop-session"
                   icon={<Pause size={14} />}
-                  onClick={() => navigate('/app/history')}
-                  aria-label="退出面试"
-                  title="退出当前面试，保留进度，不生成报告"
+                  onClick={() => void pauseAndExit()}
+                  aria-label="暂停并退出面试"
+                  title="暂停并退出，保留进度，不生成报告"
                 >
                   停止
                 </Button>

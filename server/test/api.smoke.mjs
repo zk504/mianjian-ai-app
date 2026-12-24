@@ -291,6 +291,35 @@ async function main() {
     });
     check('second opening -> 409', r.status === 409, String(r.status));
 
+    r = await req(`/api/interviews/${interviewId}/pause`, {
+      method: 'POST',
+      token: student,
+      body: {},
+    });
+    const pausedElapsed = Number(r.json?.item?.elapsedMs ?? -1);
+    check(
+      'pause interview stops timer',
+      r.status === 200 && r.json?.item?.paused === true && pausedElapsed >= 0,
+      r.text,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    r = await req(`/api/interviews/${interviewId}`, { token: student });
+    check(
+      'paused elapsed time does not increase',
+      r.status === 200 && Number(r.json?.item?.elapsedMs ?? -1) === pausedElapsed,
+      r.text,
+    );
+    r = await req(`/api/interviews/${interviewId}/resume`, {
+      method: 'POST',
+      token: student,
+      body: {},
+    });
+    check(
+      'resume interview restarts timer',
+      r.status === 200 && r.json?.item?.paused === false,
+      r.text,
+    );
+
     const concurrent = await Promise.all([
       fetch(`${base}/api/interviews/${interviewId}/messages`, {
         method: 'POST',

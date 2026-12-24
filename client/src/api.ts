@@ -91,6 +91,9 @@ export interface Interview {
   startedAt: string;
   endedAt: string | null;
   lastActivityAt: string;
+  elapsedMs?: number;
+  activeSince?: string | null;
+  paused?: boolean;
   resumeName: string | null;
   reportScore: number | null;
   messageCount: number | null;
@@ -217,6 +220,16 @@ export const interviewsApi = {
     }),
   remove: (id: number) =>
     request<{ ok: boolean }>(`/api/interviews/${id}`, { method: 'DELETE' }),
+  pause: (id: number) =>
+    request<{ ok: boolean; item: Interview }>(`/api/interviews/${id}/pause`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  resume: (id: number) =>
+    request<{ ok: boolean; item: Interview }>(`/api/interviews/${id}/resume`, {
+      method: 'POST',
+      body: '{}',
+    }),
   end: (id: number) =>
     request<{ report: Report; session: Interview }>(`/api/interviews/${id}/end`, {
       method: 'POST',

@@ -96,7 +96,9 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'ongoing',
     started_at TEXT NOT NULL,
     ended_at TEXT,
-    last_activity_at TEXT NOT NULL
+    last_activity_at TEXT NOT NULL,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    active_since TEXT
   );
 
   CREATE TABLE IF NOT EXISTS interview_message (
@@ -153,6 +155,28 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_log_created ON sys_oper_log(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_log_action ON sys_oper_log(action);
 `);
+
+function ensureColumn(table: string, column: string, definition: string): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (columns.some((item) => item.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}
+
+const addedElapsedMs = ensureColumn('interview_session', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
+const addedActiveSince = ensureColumn('interview_session', 'active_since', 'TEXT');
+if (addedElapsedMs) {
+  db.exec(
+    `UPDATE interview_session
+     SET elapsed_ms = CAST(MAX(0, (julianday(ended_at) - julianday(started_at)) * 86400000) AS INTEGER)
+     WHERE status = 'finished' AND ended_at IS NOT NULL AND elapsed_ms = 0`,
+  );
+}
+if (addedActiveSince) {
+  db.exec(
+    "UPDATE interview_session SET active_since = started_at WHERE status = 'ongoing' AND active_since IS NULL",
+  );
+}
 
 export function now(): string {
   return new Date().toISOString();

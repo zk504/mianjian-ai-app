@@ -128,6 +128,8 @@ interface InterviewRow {
   started_at: string;
   ended_at?: string | null;
   last_activity_at: string;
+  elapsed_ms: number;
+  active_since: string | null;
   resume_name?: string;
   report_score?: number | null;
   message_count?: number;
@@ -212,6 +214,26 @@ function messagesFor(sessionId: number): MessageRow[] {
     .all(sessionId) as unknown as MessageRow[];
 }
 
+function interviewElapsedMs(row: InterviewRow): number {
+  const base = Math.max(0, row.elapsed_ms ?? 0);
+  if (row.status !== 'ongoing' || !row.active_since) return base;
+  const activeStart = Date.parse(row.active_since);
+  if (!Number.isFinite(activeStart)) return base;
+  return base + Math.max(0, Date.now() - activeStart);
+}
+
+function pauseInterview(row: InterviewRow): void {
+  if (row.status !== 'ongoing' || !row.active_since) return;
+  const at = now();
+  const activeStart = Date.parse(row.active_since);
+  const add = Number.isFinite(activeStart) ? Math.max(0, Date.parse(at) - activeStart) : 0;
+  db.prepare(
+    `UPDATE interview_session
+     SET elapsed_ms = elapsed_ms + ?, active_since = NULL, last_activity_at = ?
+     WHERE id = ? AND status = 'ongoing'`,
+  ).run(add, at, row.id);
+}
+
 function serializeInterview(row: InterviewRow) {
   return {
     id: row.id,
@@ -222,6 +244,9 @@ function serializeInterview(row: InterviewRow) {
     startedAt: row.started_at,
     endedAt: row.ended_at ?? null,
     lastActivityAt: row.last_activity_at,
+    elapsedMs: interviewElapsedMs(row),
+    activeSince: row.active_since ?? null,
+    paused: row.status === 'ongoing' && !row.active_since,
     resumeName: row.resume_name ? publicFileName(row.resume_name) : null,
     reportScore: row.report_score ?? null,
     messageCount: row.message_count ?? null,
@@ -879,10 +904,10 @@ app.post(
     const result = db
       .prepare(
         `INSERT INTO interview_session
-          (user_id, resume_id, mode, title, status, started_at, last_activity_at)
-         VALUES (?, ?, ?, ?, 'ongoing', ?, ?)`,
+          (user_id, resume_id, mode, title, status, started_at, last_activity_at, active_since)
+         VALUES (?, ?, ?, ?, 'ongoing', ?, ?, ?)`,
       )
-      .run(req.user!.id, resume.id, mode, titleFor(resume, mode), created, created);
+      .run(req.user!.id, resume.id, mode, titleFor(resume, mode), created, created, created);
     const id = Number(result.lastInsertRowid);
     logOperation({
       userId: req.user!.id,
@@ -937,6 +962,34 @@ app.get(
           : null,
       },
     });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/pause',
+  requireRole('student'),
+  wrap((req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    pauseInterview(session);
+    res.json({ ok: true, item: serializeInterview(interviewForUser(session.id, req.user!.id)!) });
+  }),
+);
+
+app.post(
+  '/api/interviews/:id/resume',
+  requireRole('student'),
+  wrap((req, res) => {
+    const session = interviewForUser(Number(req.params.id), req.user!.id);
+    if (!session) return fail(res, 404, '面试不存在');
+    if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
+    if (!session.active_since) {
+      const at = now();
+      db.prepare(
+        "UPDATE interview_session SET active_since = ?, last_activity_at = ? WHERE id = ? AND status = 'ongoing'",
+      ).run(at, at, session.id);
+    }
+    res.json({ ok: true, item: serializeInterview(interviewForUser(session.id, req.user!.id)!) });
   }),
 );
 
@@ -1081,6 +1134,8 @@ app.post(
     if (!messages.some((item) => item.role === 'user')) {
       return fail(res, 400, '至少完成一轮问答后再结束');
     }
+    // 报告生成可能耗时几十秒，结束面试时先把计时停住。
+    pauseInterview(session);
     const resume = session.resume_id
       ? resumeForUser(session.resume_id, req.user!.id)
       : undefined;
@@ -1107,7 +1162,7 @@ app.post(
     }
     const ended = now();
     db.prepare(
-      "UPDATE interview_session SET status = 'finished', ended_at = ?, last_activity_at = ? WHERE id = ?",
+      "UPDATE interview_session SET status = 'finished', ended_at = ?, last_activity_at = ?, active_since = NULL WHERE id = ?",
     ).run(ended, ended, session.id);
     db.prepare(
       `INSERT INTO interview_report
