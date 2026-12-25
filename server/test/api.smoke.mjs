@@ -13,6 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, '..');
 const REQUIRE = createRequire(import.meta.url);
 const { createTestPdf } = REQUIRE(path.resolve(SERVER_DIR, '..', 'scripts', 'make-test-pdf.cjs'));
+const DOCX_FIXTURE = path.resolve(__dirname, 'fixtures', 'resume-test.docx');
 
 const LONG_TEXT =
   '张同学，计算机科学与技术专业本科应届生。熟悉 Java、TypeScript、React 和 MySQL，' +
@@ -213,6 +214,29 @@ async function main() {
       JSON.stringify(uploadJson).slice(0, 300),
     );
 
+    const docxForm = new FormData();
+    docxForm.append(
+      'file',
+      new Blob([fs.readFileSync(DOCX_FIXTURE)], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }),
+      'resume-test.docx',
+    );
+    docxForm.append('targetRole', '后端开发工程师');
+    uploadRes = await fetch(`${base}/api/resumes/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}` },
+      body: docxForm,
+    });
+    const docxJson = await uploadRes.json();
+    check(
+      'DOCX upload 201 + parsed text',
+      uploadRes.status === 201 &&
+        docxJson?.item?.parseStatus === 'parsed' &&
+        (docxJson?.item?.resumeText?.length ?? 0) >= 30,
+      JSON.stringify(docxJson).slice(0, 300),
+    );
+
     const badForm = new FormData();
     badForm.append('file', new Blob(['not a pdf'], { type: 'application/pdf' }), 'fake.pdf');
     uploadRes = await fetch(`${base}/api/resumes/upload`, {
@@ -221,6 +245,63 @@ async function main() {
       body: badForm,
     });
     check('fake PDF upload -> 400', uploadRes.status === 400, String(uploadRes.status));
+
+    const txtForm = new FormData();
+    txtForm.append(
+      'file',
+      new Blob([LONG_TEXT], { type: 'text/plain' }),
+      'resume-test.txt',
+    );
+    txtForm.append('targetRole', '后端开发工程师');
+    uploadRes = await fetch(`${base}/api/resumes/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}` },
+      body: txtForm,
+    });
+    const txtJson = await uploadRes.json();
+    check(
+      'TXT upload 201 + parsed text',
+      uploadRes.status === 201 &&
+        txtJson?.item?.parseStatus === 'parsed' &&
+        (txtJson?.item?.resumeText?.length ?? 0) >= 30,
+      JSON.stringify(txtJson).slice(0, 300),
+    );
+    if (txtJson?.item?.id) {
+      const txtFile = await fetch(`${base}/api/resumes/${txtJson.item.id}/file`, {
+        headers: { Authorization: `Bearer ${student}` },
+      });
+      const txtBody = await txtFile.text();
+      check(
+        'TXT preview 200 + editable text',
+        txtFile.status === 200 &&
+          (txtFile.headers.get('content-type') ?? '').includes('text/plain') &&
+          txtBody.length >= 30,
+        `${txtFile.status} ${txtFile.headers.get('content-type')}`,
+      );
+    }
+
+    const pngForm = new FormData();
+    pngForm.append(
+      'file',
+      new Blob(
+        [Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')],
+        { type: 'image/png' },
+      ),
+      'resume-test.png',
+    );
+    uploadRes = await fetch(`${base}/api/resumes/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}` },
+      body: pngForm,
+    });
+    const pngJson = await uploadRes.json();
+    check(
+      'PNG upload 201 + previewable image',
+      uploadRes.status === 201 &&
+        pngJson?.item?.parseStatus === 'image' &&
+        pngJson?.item?.mimeType === 'image/png',
+      JSON.stringify(pngJson).slice(0, 300),
+    );
 
     // cross-user isolation
     r = await login('student2', 'Student@123');

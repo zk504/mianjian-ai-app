@@ -111,12 +111,30 @@ export function AppShell() {
                 新建面试
               </button>
             ) : null}
+            <button className="topbar-logout" type="button" onClick={() => void handleLogout()} aria-label="退出登录" title="退出登录">
+              <LogOut size={18} />
+            </button>
           </div>
         </header>
         <div className="content">
           <Outlet />
         </div>
       </main>
+      <nav className="bottom-nav" aria-label="主导航">
+        {nav.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              className={({ isActive }) => `bottom-nav-item ${isActive ? 'active' : ''}`}
+            >
+              <Icon size={19} />
+              <span>{item.label}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
     </div>
   );
 }

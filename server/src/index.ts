@@ -475,14 +475,50 @@ async function streamAnswer(input: {
   }
 }
 
+type ResumeFileKind = 'pdf' | 'doc' | 'docx' | 'txt' | 'jpg' | 'png';
+
+function resumeFileKind(name: string): ResumeFileKind | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.docx')) return 'docx';
+  if (lower.endsWith('.doc')) return 'doc';
+  if (lower.endsWith('.txt')) return 'txt';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'jpg';
+  if (lower.endsWith('.png')) return 'png';
+  return null;
+}
+
+function resumeMime(kind: ResumeFileKind): string {
+  switch (kind) {
+    case 'pdf': return 'application/pdf';
+    case 'doc': return 'application/msword';
+    case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'txt': return 'text/plain; charset=utf-8';
+    case 'jpg': return 'image/jpeg';
+    case 'png': return 'image/png';
+  }
+}
+
+function resumeMagicError(filePath: string, kind: ResumeFileKind): string | null {
+  const buffer = fs.readFileSync(filePath);
+  const hex = buffer.subarray(0, 8).toString('hex');
+  if (kind === 'pdf' && !buffer.subarray(0, 5).toString('latin1').startsWith('%PDF-')) {
+    return '文件不是有效的 PDF';
+  }
+  if ((kind === 'docx') && !hex.startsWith('504b')) return '文件不是有效的 DOCX';
+  if (kind === 'doc' && !hex.startsWith('d0cf11e0a1b11ae1')) return '文件不是有效的 DOC';
+  if (kind === 'jpg' && !hex.startsWith('ffd8ff')) return '文件不是有效的 JPG';
+  if (kind === 'png' && !hex.startsWith('89504e470d0a1a0a')) return '文件不是有效的 PNG';
+  if (kind === 'txt' && buffer.includes(0)) return '文件不是有效的 TXT 文本';
+  return null;
+}
+
 const upload = multer({
   dest: UPLOAD_DIR,
   limits: { fileSize: 20 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
-    const isPdf =
-      file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
-      callback(new Error('只支持 PDF 文件'));
+    if (!resumeFileKind(file.originalname)) {
+      callback(new Error('只支持 PDF、DOC、DOCX、TXT、JPG、PNG 文件'));
       return;
     }
     callback(null, true);
@@ -504,6 +540,60 @@ async function parsePdfFile(filePath: string): Promise<{ text: string; pages: nu
   } finally {
     await parser.destroy();
   }
+}
+
+function normalizeResumeText(text: string): string {
+  return text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function decodeTextFile(filePath: string): string {
+  const buffer = fs.readFileSync(filePath);
+  try {
+    return normalizeResumeText(new TextDecoder('utf-8', { fatal: true }).decode(buffer));
+  } catch {
+    try {
+      return normalizeResumeText(new TextDecoder('gb18030').decode(buffer));
+    } catch {
+      return normalizeResumeText(buffer.toString('utf8'));
+    }
+  }
+}
+
+async function parseResumeFile(
+  filePath: string,
+  kind: ResumeFileKind,
+): Promise<{ text: string; pages: number; parseStatus: string }> {
+  if (kind === 'pdf') {
+    const parsed = await parsePdfFile(filePath);
+    return {
+      text: parsed.text,
+      pages: parsed.pages,
+      parseStatus: parsed.text.length >= 30 ? 'parsed' : 'failed',
+    };
+  }
+  if (kind === 'docx') {
+    const mammoth = await import('mammoth');
+    const result = await mammoth.extractRawText({ path: filePath });
+    const text = normalizeResumeText(result.value);
+    return { text, pages: 0, parseStatus: text.length >= 30 ? 'parsed' : 'failed' };
+  }
+  if (kind === 'doc') {
+    const WordExtractor = (await import('word-extractor')).default;
+    const extractor = new WordExtractor();
+    const doc = await extractor.extract(filePath);
+    const text = normalizeResumeText(doc.getBody());
+    return { text, pages: 0, parseStatus: text.length >= 30 ? 'parsed' : 'failed' };
+  }
+  if (kind === 'txt') {
+    const text = decodeTextFile(filePath);
+    return { text, pages: 0, parseStatus: text.length >= 30 ? 'parsed' : 'failed' };
+  }
+  return { text: '', pages: 0, parseStatus: 'image' };
 }
 
 /* Auth */
@@ -625,16 +715,21 @@ app.post(
   requireRole('student'),
   upload.single('file'),
   wrap(async (req, res) => {
-    if (!req.file) return fail(res, 400, '请选择 PDF 文件');
+    if (!req.file) return fail(res, 400, '请选择简历文件');
     const maxMb = getConfigNumber('file.max_mb', 10);
     if (req.file.size > maxMb * 1024 * 1024) {
       fs.rmSync(req.file.path, { force: true });
       return fail(res, 400, `文件不能超过 ${maxMb}MB`);
     }
-    const header = fs.readFileSync(req.file.path).subarray(0, 5).toString('latin1');
-    if (header !== '%PDF-') {
+    const kind = resumeFileKind(req.file.originalname);
+    if (!kind) {
       fs.rmSync(req.file.path, { force: true });
-      return fail(res, 400, '文件不是有效的 PDF');
+      return fail(res, 400, '只支持 PDF、DOC、DOCX、TXT、JPG、PNG 文件');
+    }
+    const magicError = resumeMagicError(req.file.path, kind);
+    if (magicError) {
+      fs.rmSync(req.file.path, { force: true });
+      return fail(res, 400, magicError);
     }
     const jdText = String(req.body?.jdText ?? '').trim();
     const targetRole = String(req.body?.targetRole ?? '').trim();
@@ -642,10 +737,10 @@ app.post(
     let pages = 0;
     let parseStatus = 'parsed';
     try {
-      const parsed = await parsePdfFile(req.file.path);
+      const parsed = await parseResumeFile(req.file.path, kind);
       text = parsed.text;
       pages = parsed.pages;
-      if (text.length < 30) parseStatus = 'failed';
+      parseStatus = parsed.parseStatus;
     } catch {
       parseStatus = 'failed';
     }
@@ -663,7 +758,7 @@ app.post(
         fileName,
         req.file.path,
         req.file.size,
-        req.file.mimetype || 'application/pdf',
+        resumeMime(kind),
         text,
         jdText,
         targetRole,
@@ -730,6 +825,26 @@ app.get(
   }),
 );
 
+app.get(
+  '/api/resumes/:id/file',
+  requireRole('student'),
+  wrap((req, res) => {
+    const row = resumeForUser(Number(req.params.id), req.user!.id);
+    if (!row || !row.file_path || !fs.existsSync(row.file_path)) {
+      return fail(res, 404, '简历文件不存在');
+    }
+    const resolved = path.resolve(row.file_path);
+    const uploadRoot = path.resolve(UPLOAD_DIR);
+    if (!resolved.startsWith(`${uploadRoot}${path.sep}`)) {
+      return fail(res, 404, '简历文件不存在');
+    }
+    res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(publicFileName(row.file_name))}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(resolved);
+  }),
+);
+
 app.patch(
   '/api/resumes/:id',
   requireRole('student'),
@@ -766,17 +881,22 @@ app.post(
     const row = resumeForUser(Number(req.params.id), req.user!.id);
     if (!row) return fail(res, 404, '简历不存在');
     if (!row.file_path || !fs.existsSync(row.file_path)) {
-      return fail(res, 400, '该简历没有可解析的 PDF 文件');
+      return fail(res, 400, '该简历没有可解析的文件');
+    }
+    const kind = resumeFileKind(row.file_name);
+    if (!kind) return fail(res, 400, '不支持的文件格式');
+    if (kind === 'jpg' || kind === 'png') {
+      return fail(res, 400, '图片简历需要手动录入文本');
     }
     try {
-      const parsed = await parsePdfFile(row.file_path);
+      const parsed = await parseResumeFile(row.file_path, kind);
       if (parsed.text.length < 30) return fail(res, 422, '未识别到有效文本，请手动录入');
       db.prepare(
         "UPDATE resume_info SET resume_text = ?, parse_status = 'parsed', page_count = ?, updated_at = ? WHERE id = ?",
       ).run(parsed.text, parsed.pages, now(), row.id);
       res.json({ item: serializeResume(resumeForUser(row.id, req.user!.id)!) });
     } catch {
-      fail(res, 422, 'PDF 解析失败，请手动录入简历文本');
+      fail(res, 422, '文件解析失败，请手动录入简历文本');
     }
   }),
 );

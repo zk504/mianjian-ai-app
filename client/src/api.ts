@@ -145,6 +145,23 @@ export const authApi = {
 export const resumesApi = {
   list: () => request<{ items: Resume[] }>('/api/resumes'),
   get: (id: number) => request<{ item: Resume }>(`/api/resumes/${id}`),
+  file: async (id: number): Promise<Blob> => {
+    const token = getToken();
+    const response = await fetch(apiUrl(`/api/resumes/${id}/file`), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) {
+      let message = '简历预览失败';
+      try {
+        const payload = (await response.json()) as { message?: string };
+        if (payload.message) message = payload.message;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
   manual: (payload: {
     resumeText: string;
     jdText: string;

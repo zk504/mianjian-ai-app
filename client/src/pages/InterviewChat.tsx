@@ -8,7 +8,6 @@ import {
   Play,
   RotateCcw,
   Square,
-  Sparkles,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -19,6 +18,7 @@ import {
   type Message,
 } from '../api';
 import { useAuth } from '../auth';
+import { CoachMascot } from '../components/CoachMascot';
 import {
   Badge,
   Button,
@@ -311,6 +311,35 @@ export function InterviewChat() {
   const userRounds = messages.filter((item) => item.role === 'user').length;
   const limitReached =
     !finished && !paused && !streaming && maxQuestions > 0 && userRounds >= maxQuestions;
+  const lastAiIndex = messages.reduce((last, item, index) => (item.role === 'ai' ? index : last), -1);
+  const currentQuestion = lastAiIndex >= 0 ? messages[lastAiIndex].content : '';
+  const waitingReply =
+    !streaming &&
+    !error &&
+    messages.length > 0 &&
+    messages[messages.length - 1]?.role === 'user' &&
+    session.status === 'ongoing';
+  const transcript = finished
+    ? messages
+    : messages.filter((_, index) => index !== lastAiIndex);
+  const bubbleText = finished
+    ? '面试结束啦，辛苦了！'
+    : streaming
+      ? streamText || '让我想想…'
+      : error
+        ? '刚才没有听清，可以点重试再试一次。'
+        : waitingReply
+          ? '让我想想…'
+          : currentQuestion || (messages.length ? '我在听，请继续。' : '准备好了吗？我们开始吧。');
+  const mascotMode = finished
+    ? 'finished'
+    : paused
+      ? 'paused'
+      : streaming
+        ? 'speaking'
+        : waitingReply
+          ? 'thinking'
+          : 'idle';
 
   return (
     <div className="chat-page">
@@ -368,26 +397,14 @@ export function InterviewChat() {
       <div className="chat-layout">
         <div className="chat-main">
           <div className="messages">
-            {messages.map((message) => (
-              <div key={message.id} className={`message message-${message.role}`}>
-                <span className="message-avatar">{message.role === 'ai' ? <Sparkles size={16} /> : '我'}</span>
-                <div className="message-body">
-                  <div className="message-meta">{message.role === 'ai' ? '面试官' : '我'} · {formatDate(message.createdAt)}</div>
-                  <div className="bubble">{message.content}</div>
-                </div>
+            {transcript.map((message) => (
+              <div
+                key={message.id}
+                className={`chat-text ${message.role === 'user' ? 'is-user' : 'is-ai'}`}
+              >
+                {message.content}
               </div>
             ))}
-            {streaming ? (
-              <div className="message message-ai">
-                <span className="message-avatar"><Sparkles size={16} /></span>
-                <div className="message-body">
-                  <div className="message-meta">面试官 · 正在输入</div>
-                  <div className="bubble">
-                    {streamText || <span className="typing"><i /><i /><i /></span>}
-                  </div>
-                </div>
-              </div>
-            ) : null}
             {error ? (
               <div className="chat-error">
                 <span>{error}</span>
@@ -397,57 +414,71 @@ export function InterviewChat() {
             <div ref={bottomRef} />
           </div>
 
-          {finished ? (
-            <div className="chat-finished">
-              <span>面试已结束，输入已锁定</span>
-              <Button size="sm" onClick={() => navigate(`/app/report/${interviewId}`)}>查看复盘报告</Button>
+          <div className="coach-dock">
+            <div className="coach-thought">
+              <span className="coach-thought-label">面试官</span>
+              <p>
+                {bubbleText}
+                {streaming && !streamText ? (
+                  <span className="typing"><i /><i /><i /></span>
+                ) : null}
+              </p>
             </div>
-          ) : paused ? (
-            <div className="chat-finished">
-              <span>面试已暂停，计时已停止</span>
-            </div>
-          ) : limitReached ? (
-            <div className="chat-finished">
-              <span>已达到本场面试问题上限（{maxQuestions} 轮）</span>
-              <Button size="sm" onClick={() => setEndOpen(true)}>结束并生成报告</Button>
-            </div>
-          ) : (
-            <div className="composer">
-              <textarea
-                ref={inputRef}
-                className="composer-input"
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault();
-                    void send();
-                  }
-                }}
-                placeholder={needsRetry ? '请先重试上一条回答' : '输入回答，Enter 发送，Shift+Enter 换行'}
-                rows={3}
-                disabled={streaming}
-              />
-              {streaming ? (
-                <Button
-                  className="send-btn"
-                  variant="danger"
-                  onClick={stopStream}
-                  icon={<Square size={18} />}
-                  aria-label="停止生成"
-                  title="停止生成"
-                />
+            <div className="coach-row">
+              <CoachMascot mode={mascotMode} />
+              {finished ? (
+                <div className="chat-finished">
+                  <span>面试已结束，输入已锁定</span>
+                  <Button size="sm" onClick={() => navigate(`/app/report/${interviewId}`)}>查看复盘报告</Button>
+                </div>
+              ) : paused ? (
+                <div className="chat-finished">
+                  <span>面试已暂停，计时已停止</span>
+                </div>
+              ) : limitReached ? (
+                <div className="chat-finished">
+                  <span>已达到本场面试问题上限（{maxQuestions} 轮）</span>
+                  <Button size="sm" onClick={() => setEndOpen(true)}>结束并生成报告</Button>
+                </div>
               ) : (
-                <Button
-                  className="send-btn"
-                  onClick={send}
-                  disabled={!input.trim() || needsRetry}
-                  icon={<ArrowUp size={18} />}
-                  aria-label="发送"
-                />
+                <div className="composer">
+                  <textarea
+                    ref={inputRef}
+                    className="composer-input"
+                    value={input}
+                    onChange={(event) => setInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        void send();
+                      }
+                    }}
+                    placeholder={needsRetry ? '请先重试上一条回答' : '输入回答，Enter 发送，Shift+Enter 换行'}
+                    rows={3}
+                    disabled={streaming}
+                  />
+                  {streaming ? (
+                    <Button
+                      className="send-btn"
+                      variant="danger"
+                      onClick={stopStream}
+                      icon={<Square size={18} />}
+                      aria-label="停止生成"
+                      title="停止生成"
+                    />
+                  ) : (
+                    <Button
+                      className="send-btn"
+                      onClick={send}
+                      disabled={!input.trim() || needsRetry}
+                      icon={<ArrowUp size={18} />}
+                      aria-label="发送"
+                    />
+                  )}
+                </div>
               )}
             </div>
-          )}
+          </div>
         </div>
 
         <aside className="chat-side">

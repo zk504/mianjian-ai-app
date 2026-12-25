@@ -11,10 +11,12 @@
   "dependencies": {
     "cors": "^2.8.6",
     "express": "^5.1.0",
+    "mammoth": "^1.13.1",
     "multer": "^2.0.2",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.17.2",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "word-extractor": "^1.0.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

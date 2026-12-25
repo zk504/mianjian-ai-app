@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
   Download,
+  Eye,
+  FileImage,
   FileSearch,
   FileText,
+  FileType,
   Pencil,
   Plus,
   Sparkles,
@@ -33,6 +36,18 @@ import {
   useToast,
 } from '../ui';
 
+const RESUME_FORMATS = [
+  { key: 'pdf', label: 'PDF', hint: 'PDF 文档', accept: '.pdf,application/pdf', icon: FileText, tone: 'pdf' },
+  { key: 'doc', label: 'DOC', hint: 'Word 97-2003', accept: '.doc,application/msword', icon: FileType, tone: 'doc' },
+  { key: 'docx', label: 'DOCX', hint: 'Word 文档', accept: '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document', icon: FileType, tone: 'docx' },
+  { key: 'txt', label: 'TXT', hint: '纯文本', accept: '.txt,text/plain', icon: FileText, tone: 'txt' },
+  { key: 'image', label: 'JPG / PNG', hint: '图片简历', accept: '.jpg,.jpeg,.png,image/jpeg,image/png', icon: FileImage, tone: 'image' },
+] as const;
+
+const RESUME_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.jpg', '.jpeg', '.png'];
+const RESUME_ACCEPT =
+  '.pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/jpeg,image/png';
+
 export function Resumes() {
   const toast = useToast();
   const { config } = useAuth();
@@ -54,6 +69,10 @@ export function Resumes() {
   const [editText, setEditText] = useState('');
   const [editJd, setEditJd] = useState('');
   const [editTarget, setEditTarget] = useState('');
+  const [formatKey, setFormatKey] = useState<string>('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   async function load(id?: number) {
     const data = await resumesApi.list();
@@ -82,24 +101,69 @@ export function Resumes() {
 
   function resetUpload() {
     setFile(null);
+    setFormatKey('');
+    if (fileRef.current) fileRef.current.accept = RESUME_ACCEPT;
     setTargetRole('');
     setJdText('');
     setProgress(0);
   }
 
-  async function upload() {
-    if (!file) {
-      toast.error('请选择 PDF 文件');
+  function pickFormat(format: (typeof RESUME_FORMATS)[number]) {
+    setFormatKey(format.key);
+    const input = fileRef.current;
+    if (!input) return;
+    input.accept = format.accept;
+    input.value = '';
+    input.click();
+  }
+
+  function chooseFile(next: File | null) {
+    if (!next) return;
+    const lower = next.name.toLowerCase();
+    if (!RESUME_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+      toast.error('只支持 PDF、DOC、DOCX、TXT、JPG、PNG 文件');
       return;
     }
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      toast.error('只支持 PDF 文件');
+    setFile(next);
+  }
+
+  async function openPreview() {
+    if (!selected || selected.fileSize === 0) return;
+    setPreviewLoading(true);
+    try {
+      const blob = await resumesApi.file(selected.id);
+      const nextUrl = URL.createObjectURL(blob);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(nextUrl);
+      setPreviewOpen(true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '简历预览失败');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  function closePreview() {
+    setPreviewOpen(false);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+    }
+  }
+
+  async function upload() {
+    if (!file) {
+      toast.error('请选择简历文件');
+      return;
+    }
+    if (!RESUME_EXTENSIONS.some((ext) => file.name.toLowerCase().endsWith(ext))) {
+      toast.error('只支持 PDF、DOC、DOCX、TXT、JPG、PNG 文件');
       return;
     }
     setBusy(true);
     try {
       const item = await resumesApi.upload(file, jdText, targetRole, setProgress);
-      toast.success(item.parseStatus === 'parsed' ? '上传成功' : 'PDF 未提取到文本，请手动补充');
+      toast.success(item.parseStatus === 'parsed' ? '上传成功' : '未提取到文本，可手动补充后诊断');
       setUploadOpen(false);
       resetUpload();
       await load(item.id);
@@ -215,7 +279,7 @@ export function Resumes() {
               手动录入
             </Button>
             <Button icon={<Upload size={16} />} onClick={() => setUploadOpen(true)}>
-              上传 PDF
+              提交简历
             </Button>
           </>
         }
@@ -255,7 +319,7 @@ export function Resumes() {
               <Empty
                 title="暂无简历"
                 icon={<FileText size={22} />}
-                action={<Button variant="secondary" size="sm" onClick={() => setUploadOpen(true)}>上传 PDF</Button>}
+                action={<Button variant="secondary" size="sm" onClick={() => setUploadOpen(true)}>提交简历</Button>}
               />
             )}
           </Card>
@@ -270,7 +334,7 @@ export function Resumes() {
                 <Card>
                   <div className="resume-head">
                     <div className="resume-title">
-                      <span className="file-mark">PDF</span>
+                      <span className="file-mark">{selected.fileName.split('.').pop()?.toUpperCase().slice(0, 4) || 'FILE'}</span>
                       <div>
                         <h2>{selected.fileName}</h2>
                         <p>
@@ -280,6 +344,16 @@ export function Resumes() {
                       </div>
                     </div>
                     <div className="resume-actions">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={<Eye size={15} />}
+                        loading={previewLoading}
+                        disabled={selected.fileSize === 0}
+                        onClick={() => void openPreview()}
+                      >
+                        预览
+                      </Button>
                       <Button
                         variant="secondary"
                         size="sm"
@@ -317,7 +391,7 @@ export function Resumes() {
                     <div className="inline-edit">
                       <div className="notice warning">
                         <AlertTriangle size={16} />
-                        <span>未提取到文本，请粘贴简历文本后诊断。</span>
+                        <span>{selected.parseStatus === 'image' ? '图片简历已保存，可预览；请粘贴文字后诊断。' : '未提取到文本，请粘贴简历文本后诊断。'}</span>
                       </div>
                       <textarea
                         className="textarea"
@@ -343,7 +417,7 @@ export function Resumes() {
                     <div className="card-head">
                       <h2>简历文本</h2>
                       <Badge tone={selected.parseStatus === 'parsed' ? 'green' : 'amber'}>
-                        {selected.parseStatus === 'manual' ? '手动录入' : selected.parseStatus === 'failed' ? '解析失败' : '已解析'}
+                        {selected.parseStatus === 'manual' ? '手动录入' : selected.parseStatus === 'failed' ? '解析失败' : selected.parseStatus === 'image' ? '图片简历' : '已解析'}
                       </Badge>
                     </div>
                     <pre className="resume-text">{selected.resumeText || '暂无文本'}</pre>
@@ -415,24 +489,41 @@ export function Resumes() {
       <Modal
         open={uploadOpen}
         onClose={() => !busy && setUploadOpen(false)}
-        title="上传 PDF 简历"
+        title="提交简历"
         footer={
           <>
             <Button variant="secondary" onClick={() => setUploadOpen(false)} disabled={busy}>取消</Button>
-            <Button loading={busy} onClick={upload}>上传</Button>
+            <Button loading={busy} onClick={upload}>提交</Button>
           </>
         }
       >
+        <div className="format-grid">
+          {RESUME_FORMATS.map((format) => {
+            const Icon = format.icon;
+            return (
+              <button
+                key={format.key}
+                type="button"
+                className={`format-tile tone-${format.tone} ${formatKey === format.key ? 'active' : ''}`}
+                onClick={() => pickFormat(format)}
+              >
+                <span className="format-icon"><Icon size={24} /></span>
+                <strong>{format.label}</strong>
+                <small>{format.hint}</small>
+              </button>
+            );
+          })}
+        </div>
         <div className="upload-zone" onClick={() => fileRef.current?.click()}>
           <Upload size={24} />
-          <strong>{file?.name ?? '选择 PDF 文件'}</strong>
-          <span>最大 {config?.maxFileMb ?? 10}MB</span>
+          <strong>{file?.name ?? '选择简历文件'}</strong>
+          <span>支持 PDF、DOC、DOCX、TXT、JPG、PNG，最大 {config?.maxFileMb ?? 10}MB</span>
           <input
             ref={fileRef}
             type="file"
-            accept="application/pdf,.pdf"
+            accept={RESUME_ACCEPT}
             hidden
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            onChange={(event) => chooseFile(event.target.files?.[0] ?? null)}
           />
         </div>
         {progress > 0 && progress < 100 ? <div className="progress"><span style={{ width: `${progress}%` }} /></div> : null}
@@ -490,6 +581,22 @@ export function Resumes() {
       </Modal>
 
       <Modal
+        open={previewOpen}
+        onClose={closePreview}
+        title={`简历预览${selected ? ` · ${selected.fileName}` : ''}`}
+        size="lg"
+        footer={<Button variant="secondary" onClick={closePreview}>关闭</Button>}
+      >
+        {selected && previewUrl && selected.mimeType.startsWith('image/') ? (
+          <img className="resume-preview-image" src={previewUrl} alt={selected.fileName} />
+        ) : selected && previewUrl && selected.mimeType === 'application/pdf' ? (
+          <iframe className="resume-preview-frame" src={previewUrl} title={selected.fileName} />
+        ) : (
+          <pre className="resume-text preview-text">{selected?.resumeText || '该文件暂无可预览文本，可以手动补充文本后诊断。'}</pre>
+        )}
+      </Modal>
+
+      <Modal
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         title="删除简历"
@@ -501,7 +608,7 @@ export function Resumes() {
           </>
         }
       >
-        <p>将同时删除该简历的诊断记录和 PDF 文件。关联面试保留。</p>
+        <p>将同时删除该简历的诊断记录和原文件。关联面试保留。</p>
       </Modal>
     </>
   );

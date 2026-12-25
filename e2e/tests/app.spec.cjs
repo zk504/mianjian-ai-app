@@ -57,16 +57,21 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
   await page.getByRole('link', { name: '简历诊断' }).click();
   await expect(page.getByRole('heading', { name: '简历诊断' })).toBeVisible();
 
-  await page.getByRole('button', { name: '上传 PDF' }).first().click();
+  await page.getByRole('button', { name: '提交简历' }).first().click();
   const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('PDF', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('JPG / PNG', { exact: true })).toBeVisible();
   await dialog.locator('input[type=file]').setInputFiles(PDF);
   await dialog.getByLabel('目标岗位').fill('后端开发工程师');
   await dialog.getByLabel('岗位 JD').fill('熟悉 Java、Spring Boot、MySQL，有项目经验。');
-  await dialog.getByRole('button', { name: '上传', exact: true }).click();
+  await dialog.getByRole('button', { name: '提交', exact: true }).click();
   await expect(page.locator('.toast').last()).toContainText(/上传成功|未提取到文本/, {
     timeout: 30000,
   });
   await expect(page.locator('.resume-list-item', { hasText: 'resume-cn.pdf' }).first()).toBeVisible();
+  await page.getByRole('button', { name: '预览', exact: true }).click();
+  await expect(page.getByRole('dialog').locator('.resume-preview-frame')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).last().click();
 
   // 如果 PDF 没解析出文本，走手动补充路径
   const inline = page.locator('.inline-edit');
@@ -94,10 +99,11 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
   await page.getByRole('button', { name: '开始面试' }).click();
   await page.waitForURL(/\/app\/interview\/\d+/, { timeout: 20000 });
 
-  await expect(page.locator('.message-ai .bubble').first()).toContainText(
+  await expect(page.locator('.coach-thought p').first()).toContainText(
     /[一-龥A-Za-z]/,
     { timeout: 30000 },
   );
+  await expect(page.locator('.message-avatar')).toHaveCount(0);
   await expect(page.locator('.composer-input')).toBeEnabled({ timeout: 30000 });
   await expect(page.getByText('面试已开始')).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, '03-interview.png'), fullPage: true });
@@ -116,7 +122,8 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
     '我在实习中负责简历模块，使用 React 和 Express，优化后查询耗时降低 40%。',
   );
   await page.getByRole('button', { name: '发送' }).click();
-  await expect(page.locator('.message-ai .bubble')).toHaveCount(2, { timeout: 30000 });
+  await expect(page.locator('.chat-text.is-user')).toHaveCount(1, { timeout: 30000 });
+  await expect(page.locator('.chat-text.is-ai')).toHaveCount(1, { timeout: 30000 });
   await expect(page.locator('.composer-input')).toBeEnabled({ timeout: 30000 });
 
   await page.getByRole('button', { name: '结束面试' }).click();
@@ -243,7 +250,8 @@ test('面试问题上限：达到上限后锁定输入并提示结束', async ({
     await expect(page.locator('.composer-input')).toBeEnabled({ timeout: 30000 });
     await page.locator('.composer-input').fill('我在实习中负责简历模块，使用 React 和 Express。');
     await page.getByRole('button', { name: '发送' }).click();
-    await expect(page.locator('.message-ai .bubble')).toHaveCount(2, { timeout: 30000 });
+    await expect(page.locator('.chat-text.is-user')).toHaveCount(1, { timeout: 30000 });
+    await expect(page.locator('.chat-text.is-ai')).toHaveCount(1, { timeout: 30000 });
     await expect(page.getByText('已达到本场面试问题上限（1 轮）')).toBeVisible({ timeout: 15000 });
     await expect(page.locator('.composer-input')).toHaveCount(0);
     await page.locator('.chat-finished').getByRole('button', { name: '结束并生成报告' }).click();
