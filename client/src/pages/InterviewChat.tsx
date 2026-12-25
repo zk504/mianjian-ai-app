@@ -50,7 +50,7 @@ export function InterviewChat() {
   const [elapsed, setElapsed] = useState(0);
   const [notFound, setNotFound] = useState('');
   const startedRef = useRef<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -132,7 +132,12 @@ export function InterviewChat() {
   }, [session?.status, session?.elapsedMs, session?.activeSince, ending]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' });
+    const container = messagesRef.current;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: streaming ? 'auto' : 'smooth',
+    });
   }, [messages, streamText, streaming]);
 
   async function runStream(path: 'opening' | 'messages' | 'retry', body: Record<string, unknown>) {
@@ -396,7 +401,7 @@ export function InterviewChat() {
 
       <div className="chat-layout">
         <div className="chat-main">
-          <div className="messages">
+          <div className="messages" ref={messagesRef}>
             {transcript.map((message) => (
               <div
                 key={message.id}
@@ -411,7 +416,6 @@ export function InterviewChat() {
                 {canRetry ? <Button size="sm" variant="secondary" icon={<RotateCcw size={14} />} onClick={retry}>重试</Button> : null}
               </div>
             ) : null}
-            <div ref={bottomRef} />
           </div>
 
           <div className="coach-dock">

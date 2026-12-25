@@ -49,6 +49,11 @@ export function AppShell() {
     navigate('/login');
   }
 
+  function isSectionActive(to: string, active: boolean) {
+    if (active) return true;
+    return to === '/app/interview/new' && location.pathname.startsWith('/app/interview/');
+  }
+
   return (
     <div className="app-shell">
       <aside className={`sidebar ${open ? 'is-open' : ''}`}>
@@ -69,7 +74,7 @@ export function AppShell() {
               <NavLink
                 key={item.to}
                 to={item.to}
-                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                className={({ isActive }) => `nav-item ${isSectionActive(item.to, isActive) ? 'active' : ''}`}
               >
                 <Icon size={18} />
                 <span>{item.label}</span>
@@ -127,7 +132,7 @@ export function AppShell() {
             <NavLink
               key={item.to}
               to={item.to}
-              className={({ isActive }) => `bottom-nav-item ${isActive ? 'active' : ''}`}
+              className={({ isActive }) => `bottom-nav-item ${isSectionActive(item.to, isActive) ? 'active' : ''}`}
             >
               <Icon size={19} />
               <span>{item.label}</span>
