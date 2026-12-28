@@ -27,14 +27,10 @@ async function login(page, username, password) {
 }
 
 async function logout(page) {
-  const sidebarLogout = page.locator('.sidebar .logout-btn');
-  if (await sidebarLogout.isVisible().catch(() => false)) {
-    await sidebarLogout.click();
-  } else {
-    await page.goto('/app/account');
-    await page.locator('.account-menu-item.danger').click();
-    await page.getByRole('dialog').getByRole('button', { name: '退出登录', exact: true }).click();
-  }
+  const adminPath = new URL(page.url()).pathname.startsWith('/admin');
+  await page.goto(adminPath ? '/admin/account' : '/app/account');
+  await page.locator('.account-menu-item.danger').click();
+  await page.getByRole('dialog').getByRole('button', { name: '退出登录', exact: true }).click();
   await page.waitForURL('**/login', { timeout: 15000 });
 }
 
@@ -179,7 +175,13 @@ test('后台：运营权限、用户、日志、敏感词、超管设置', async
   await expect(page.getByRole('heading', { name: '系统日志' })).toBeVisible();
   await expect(page.locator('table tbody tr').first()).toBeVisible();
 
-  await page.getByRole('link', { name: '敏感词' }).click();
+  await page.getByRole('link', { name: '消息' }).click();
+  await expect(page.getByRole('heading', { name: '消息' })).toBeVisible();
+
+  await page.getByRole('link', { name: '个人账户' }).first().click();
+  await expect(page.getByRole('heading', { name: '个人账户' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '系统设置' })).toHaveCount(0);
+  await page.getByRole('link', { name: /敏感词管理/ }).click();
   await expect(page.getByRole('heading', { name: '敏感词' })).toBeVisible();
   const word = `测试词${Date.now()}`;
   await page.getByPlaceholder('敏感词').fill(word);
@@ -193,8 +195,11 @@ test('后台：运营权限、用户、日志、敏感词、超管设置', async
   await logout(page);
   await login(page, 'superadmin', 'Super@123');
   await expect(page).toHaveURL(/\/admin\/home/);
-  await expect(page.getByRole('link', { name: '系统设置' })).toBeVisible();
-  await page.getByRole('link', { name: '系统设置' }).click();
+  await expect(page.getByRole('link', { name: '系统设置' })).toHaveCount(0);
+  await page.getByRole('link', { name: '个人账户' }).first().click();
+  await expect(page.getByRole('link', { name: /敏感词管理/ })).toBeVisible();
+  await expect(page.getByRole('link', { name: /系统设置/ })).toBeVisible();
+  await page.getByRole('link', { name: /系统设置/ }).click();
   await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible();
   await expect(page.locator('.field-label', { hasText: 'API Key' })).toBeVisible();
   const settingsText = await page.locator('body').innerText();

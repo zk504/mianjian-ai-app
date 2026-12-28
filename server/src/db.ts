@@ -148,6 +148,19 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES sys_user(id) ON DELETE CASCADE,
+    category TEXT NOT NULL DEFAULT '建议',
+    content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    admin_reply TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status);
   CREATE INDEX IF NOT EXISTS idx_resume_user ON resume_info(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_diag_user ON resume_diagnose_report(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_session_user ON interview_session(user_id, started_at DESC);

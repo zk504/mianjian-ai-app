@@ -5,11 +5,8 @@ import {
   ClipboardList,
   FileText,
   LayoutDashboard,
-  LogOut,
   Menu,
   MessageSquareText,
-  Settings,
-  ShieldAlert,
   UserRound,
   Users,
   X,
@@ -29,25 +26,20 @@ const adminNav = [
   { to: '/admin/home', label: '数据概览', icon: BarChart3 },
   { to: '/admin/users', label: '用户管理', icon: Users },
   { to: '/admin/logs', label: '系统日志', icon: ClipboardList },
-  { to: '/admin/words', label: '敏感词', icon: ShieldAlert },
+  { to: '/admin/messages', label: '消息', icon: MessageSquareText },
+  { to: '/admin/account', label: '个人账户', icon: UserRound },
 ];
 
 export function AppShell() {
-  const { user, isAdmin, isSuper, logout, config } = useAuth();
+  const { user, isAdmin, isSuper, config } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const nav = [...(isAdmin ? adminNav : studentNav)];
-  if (isSuper) nav.push({ to: '/admin/settings', label: '系统设置', icon: Settings });
 
   useEffect(() => {
     setOpen(false);
   }, [location.pathname]);
-
-  async function handleLogout() {
-    await logout();
-    navigate('/login');
-  }
 
   function isSectionActive(to: string, active: boolean) {
     if (active) return true;
@@ -58,6 +50,12 @@ export function AppShell() {
       );
     }
     if (to === '/app/account') return location.pathname.startsWith('/app/history');
+    if (to === '/admin/account') {
+      return (
+        location.pathname.startsWith('/admin/words') ||
+        location.pathname.startsWith('/admin/settings')
+      );
+    }
     return false;
   }
 
@@ -98,12 +96,7 @@ export function AppShell() {
               <span>{isAdmin ? (isSuper ? '超级管理员' : '运营管理员') : '学生'}</span>
             </div>
           </div>
-          {isAdmin ? (
-            <button className="logout-btn" onClick={handleLogout}>
-              <LogOut size={16} />
-              退出登录
-            </button>
-          ) : null}
+
         </div>
       </aside>
       {open ? <div className="scrim" onClick={() => setOpen(false)} /> : null}
@@ -125,11 +118,7 @@ export function AppShell() {
                 新建面试
               </button>
             ) : null}
-            {isAdmin ? (
-              <button className="topbar-logout" type="button" onClick={() => void handleLogout()} aria-label="退出登录" title="退出登录">
-                <LogOut size={18} />
-              </button>
-            ) : null}
+
           </div>
         </header>
         <div className="content">

@@ -152,6 +152,27 @@ export const authApi = {
     }),
 };
 
+export interface Feedback {
+  id: number;
+  category: string;
+  content: string;
+  status: 'open' | 'read' | 'resolved';
+  adminReply: string;
+  createdAt: string;
+  updatedAt: string;
+  userName?: string;
+  username?: string;
+}
+
+export const feedbackApi = {
+  submit: (category: string, content: string) =>
+    request<{ item: Feedback }>('/api/feedback', {
+      method: 'POST',
+      body: JSON.stringify({ category, content }),
+    }),
+  mine: () => request<{ items: Feedback[] }>('/api/feedback/mine'),
+};
+
 export const resumesApi = {
   list: () => request<{ items: Resume[] }>('/api/resumes'),
   get: (id: number) => request<{ item: Resume }>(`/api/resumes/${id}`),
@@ -491,6 +512,15 @@ export const adminApi = {
     request<{ items: OperLog[]; actions: string[] }>(
       `/api/admin/logs?action=${encodeURIComponent(action)}`,
     ),
+  feedback: (status = '') =>
+    request<{ items: Feedback[] }>(
+      `/api/admin/feedback${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  updateFeedback: (id: number, payload: { status?: string; adminReply?: string }) =>
+    request<{ item: Feedback }>(`/api/admin/feedback/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   words: () => request<{ items: SensitiveWord[] }>('/api/admin/sensitive-words'),
   addWord: (word: string, category: string) =>
     request<{ id: number }>('/api/admin/sensitive-words', {

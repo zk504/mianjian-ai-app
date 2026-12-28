@@ -121,6 +121,19 @@ interface ResumeRow {
   diagnosis_id?: number | null;
 }
 
+interface FeedbackRow {
+  id: number;
+  user_id: number;
+  category: string;
+  content: string;
+  status: string;
+  admin_reply: string;
+  created_at: string;
+  updated_at: string;
+  user_name?: string;
+  username?: string;
+}
+
 interface InterviewRow {
   id: number;
   user_id: number;
@@ -263,6 +276,19 @@ function serializeMessage(row: MessageRow) {
     role: row.role,
     content: row.content,
     createdAt: row.created_at,
+  };
+}
+
+function serializeFeedback(row: FeedbackRow) {
+  return {
+    id: row.id,
+    category: row.category,
+    content: row.content,
+    status: row.status,
+    adminReply: row.admin_reply,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.user_name !== undefined ? { userName: row.user_name, username: row.username } : {}),
   };
 }
 
@@ -767,6 +793,115 @@ app.post(
       ip: req.ip,
     });
     res.json({ ok: true });
+  }),
+);
+
+/* Feedback */
+app.post(
+  '/api/feedback',
+  requireRole('student'),
+  wrap((req, res) => {
+    const content = String(req.body?.content ?? '').trim();
+    const rawCategory = String(req.body?.category ?? '建议').trim();
+    const category = ['建议', '问题', '其他'].includes(rawCategory) ? rawCategory : '建议';
+    if (content.length < 5) return fail(res, 400, '反馈内容至少 5 个字');
+    if (content.length > 1000) return fail(res, 400, '反馈内容不能超过 1000 字');
+    const created = now();
+    const result = db
+      .prepare(
+        `INSERT INTO feedback (user_id, category, content, status, admin_reply, created_at, updated_at)
+         VALUES (?, ?, ?, 'open', '', ?, ?)`,
+      )
+      .run(req.user!.id, category, content, created, created);
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'feedback_create',
+      targetType: 'feedback',
+      targetId: Number(result.lastInsertRowid),
+      detail: category,
+      ip: req.ip,
+    });
+    const row = db
+      .prepare('SELECT * FROM feedback WHERE id = ?')
+      .get(Number(result.lastInsertRowid)) as unknown as FeedbackRow;
+    res.status(201).json({ item: serializeFeedback(row) });
+  }),
+);
+
+app.get(
+  '/api/feedback/mine',
+  requireRole('student'),
+  wrap((req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM feedback WHERE user_id = ? ORDER BY created_at DESC LIMIT 100')
+      .all(req.user!.id) as unknown as FeedbackRow[];
+    res.json({ items: rows.map(serializeFeedback) });
+  }),
+);
+
+app.get(
+  '/api/admin/feedback',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const status = String(req.query.status ?? '').trim();
+    const allowed = ['open', 'read', 'resolved'];
+    const params: string[] = [];
+    const where = allowed.includes(status) ? 'WHERE f.status = ?' : '';
+    if (where) params.push(status);
+    const rows = db
+      .prepare(
+        `SELECT f.*, u.name AS user_name, u.username
+         FROM feedback f JOIN sys_user u ON u.id = f.user_id
+         ${where}
+         ORDER BY CASE f.status WHEN 'open' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,
+                  f.created_at DESC
+         LIMIT 200`,
+      )
+      .all(...params) as unknown as FeedbackRow[];
+    res.json({ items: rows.map(serializeFeedback) });
+  }),
+);
+
+app.patch(
+  '/api/admin/feedback/:id',
+  requireRole('operator', 'superadmin'),
+  wrap((req, res) => {
+    const id = Number(req.params.id);
+    const current = db
+      .prepare(
+        `SELECT f.*, u.name AS user_name, u.username
+         FROM feedback f JOIN sys_user u ON u.id = f.user_id WHERE f.id = ?`,
+      )
+      .get(id) as FeedbackRow | undefined;
+    if (!current) return fail(res, 404, '消息不存在');
+    const allowed = ['open', 'read', 'resolved'];
+    const status =
+      req.body?.status !== undefined ? String(req.body.status) : current.status;
+    if (!allowed.includes(status)) return fail(res, 400, '消息状态不正确');
+    const adminReply =
+      req.body?.adminReply !== undefined
+        ? String(req.body.adminReply).trim().slice(0, 1000)
+        : current.admin_reply;
+    db.prepare(
+      'UPDATE feedback SET status = ?, admin_reply = ?, updated_at = ? WHERE id = ?',
+    ).run(status, adminReply, now(), id);
+    const updated = db
+      .prepare(
+        `SELECT f.*, u.name AS user_name, u.username
+         FROM feedback f JOIN sys_user u ON u.id = f.user_id WHERE f.id = ?`,
+      )
+      .get(id) as unknown as FeedbackRow;
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'feedback_update',
+      targetType: 'feedback',
+      targetId: id,
+      detail: status,
+      ip: req.ip,
+    });
+    res.json({ item: serializeFeedback(updated) });
   }),
 );
 

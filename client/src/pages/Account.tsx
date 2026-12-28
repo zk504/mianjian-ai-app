@@ -4,14 +4,17 @@ import {
   History,
   KeyRound,
   LogOut,
+  MessageSquareText,
   Pencil,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   authApi,
+  feedbackApi,
   interviewsApi,
   resumesApi,
+  type Feedback,
 } from '../api';
 import { useAuth } from '../auth';
 import {
@@ -19,8 +22,12 @@ import {
   Button,
   Card,
   Field,
+  Loading,
   Modal,
   PageHeader,
+  feedbackStatusName,
+  feedbackTone,
+  formatDate,
   useToast,
 } from '../ui';
 
@@ -37,6 +44,11 @@ export function AccountPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackCategory, setFeedbackCategory] = useState('建议');
+  const [feedbackContent, setFeedbackContent] = useState('');
+  const [feedbackList, setFeedbackList] = useState<Feedback[]>([]);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -111,6 +123,38 @@ export function AccountPage() {
     try {
       await logout();
       navigate('/login');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openFeedback() {
+    setFeedbackOpen(true);
+    setFeedbackLoading(true);
+    try {
+      const data = await feedbackApi.mine();
+      setFeedbackList(data.items);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '加载反馈失败');
+    } finally {
+      setFeedbackLoading(false);
+    }
+  }
+
+  async function submitFeedback() {
+    const content = feedbackContent.trim();
+    if (content.length < 5) {
+      toast.error('反馈内容至少 5 个字');
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await feedbackApi.submit(feedbackCategory, content);
+      setFeedbackList((current) => [data.item, ...current]);
+      setFeedbackContent('');
+      toast.success('反馈已提交，运营员会尽快查看');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '反馈提交失败');
     } finally {
       setBusy(false);
     }
@@ -228,9 +272,92 @@ export function AccountPage() {
         </Card>
       </div>
 
+      <Card className="account-feedback-card">
+        <div className="card-head">
+          <h2>帮助与反馈</h2>
+        </div>
+        <div className="account-menu">
+          <button type="button" className="account-menu-item" onClick={() => void openFeedback()}>
+            <span className="account-menu-icon"><MessageSquareText size={18} /></span>
+            <span className="account-menu-copy">
+              <strong>意见反馈</strong>
+              <small>提交问题或建议，运营员会在消息中心查看</small>
+            </span>
+            <span className="account-menu-meta">
+              <ChevronRight size={16} />
+            </span>
+          </button>
+        </div>
+      </Card>
+
       <div className="account-footer">
         {config?.appName ?? '面见 AI'} · AI 模拟面试与简历诊断
       </div>
+
+      <Modal
+        open={feedbackOpen}
+        onClose={() => !busy && setFeedbackOpen(false)}
+        title="意见反馈"
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setFeedbackOpen(false)} disabled={busy}>关闭</Button>
+            <Button loading={busy} onClick={() => void submitFeedback()}>提交反馈</Button>
+          </>
+        }
+      >
+        <div className="feedback-form">
+          <Field label="反馈类型">
+            <select
+              className="select"
+              value={feedbackCategory}
+              onChange={(event) => setFeedbackCategory(event.target.value)}
+            >
+              <option value="建议">功能建议</option>
+              <option value="问题">问题反馈</option>
+              <option value="其他">其他</option>
+            </select>
+          </Field>
+          <Field label="反馈内容">
+            <textarea
+              className="textarea"
+              rows={4}
+              maxLength={1000}
+              value={feedbackContent}
+              onChange={(event) => setFeedbackContent(event.target.value)}
+              placeholder="请描述遇到的问题或希望增加的功能"
+            />
+          </Field>
+        </div>
+        <div className="feedback-history">
+          <div className="feedback-history-head">
+            <strong>我的反馈</strong>
+            <span>{feedbackList.length} 条</span>
+          </div>
+          {feedbackLoading ? (
+            <Loading text="加载中" />
+          ) : feedbackList.length ? (
+            feedbackList.map((item) => (
+              <div className="feedback-item" key={item.id}>
+                <div className="feedback-item-head">
+                  <Badge tone="blue">{item.category}</Badge>
+                  <Badge tone={feedbackTone(item.status)}>{feedbackStatusName(item.status)}</Badge>
+                  <span>{formatDate(item.createdAt)}</span>
+                </div>
+                <p>{item.content}</p>
+                {item.adminReply ? (
+                  <div className="feedback-reply">
+                    <strong>管理员回复</strong>
+                    <p>{item.adminReply}</p>
+                  </div>
+                ) : null}
+              </div>
+            ))
+          ) : (
+            <p className="feedback-empty">还没有提交过反馈</p>
+          )}
+        </div>
+      </Modal>
 
       <Modal
         open={nameOpen}

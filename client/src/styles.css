@@ -528,7 +528,39 @@ ul, ol { margin: 0; padding-left: 18px; }
 .account-menu-meta { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--muted); font-size: 11.5px; }
 .account-menu-item.danger .account-menu-icon { color: #c0392b; background: #fef0ee; }
 .account-menu-item.danger .account-menu-copy strong { color: #c0392b; }
+.account-feedback-card { margin-top: 16px; }
 .account-footer { margin-top: 18px; color: var(--faint); font-size: 11px; text-align: center; }
+.feedback-form { display: flex; flex-direction: column; }
+.feedback-history { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.feedback-history-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.feedback-history-head strong { font-size: 13px; }
+.feedback-history-head span { color: var(--faint); font-size: 11.5px; }
+.feedback-item { padding: 11px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.feedback-item-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
+.feedback-item-head > span { margin-left: auto; color: var(--faint); font-size: 10.5px; }
+.feedback-item > p { font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-reply { margin-top: 9px; padding: 8px 10px; border-left: 3px solid var(--brand); border-radius: 0 8px 8px 0; background: var(--brand-soft); }
+.feedback-reply strong { display: block; margin-bottom: 2px; color: var(--brand); font-size: 11px; }
+.feedback-reply p { font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-empty { padding: 16px 0; color: var(--faint); font-size: 12px; text-align: center; }
+
+.message-list { display: flex; flex-direction: column; gap: 10px; }
+.message-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 18px; }
+.message-main { display: flex; align-items: flex-start; gap: 11px; min-width: 0; flex: 1; }
+.message-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 auto; border-radius: 10px; color: var(--brand); background: var(--brand-soft); }
+.message-copy { min-width: 0; flex: 1; }
+.message-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.message-title h2 { font-size: 13.5px; }
+.message-title small { color: var(--faint); font-family: var(--mono); font-size: 10.5px; }
+.message-content { margin-top: 6px; color: var(--ink); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-meta { margin-top: 5px; color: var(--faint); font-size: 10.5px; }
+.message-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.message-reply { margin-top: 9px; padding: 8px 10px; border-left: 3px solid var(--brand); border-radius: 0 8px 8px 0; background: var(--brand-soft); }
+.message-reply strong { display: block; margin-bottom: 2px; color: var(--brand); font-size: 11px; }
+.message-reply p { font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-original { padding: 10px 12px; margin-bottom: 13px; border-radius: 9px; background: var(--surface-2); }
+.message-original strong { display: block; margin-bottom: 5px; color: var(--muted); font-size: 11px; }
+.message-original p { font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .report-hero { margin-bottom: 16px; }
 .report-score { display: flex; align-items: center; gap: 26px; }
@@ -628,6 +660,8 @@ ul, ol { margin: 0; padding-left: 18px; }
   .score-ring { width: 110px !important; height: 110px !important; }
   .history-card { flex-direction: column; align-items: stretch; }
   .history-actions { justify-content: flex-end; }
+  .message-card { flex-direction: column; align-items: stretch; }
+  .message-actions { justify-content: flex-end; }
   .chat-head { flex-direction: column; }
   .chat-head-actions { width: 100%; max-width: 100%; flex-direction: column; align-items: stretch; gap: 8px; }
   .chat-head-status { width: 100%; }

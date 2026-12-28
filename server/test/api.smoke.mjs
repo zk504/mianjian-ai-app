@@ -717,6 +717,72 @@ async function main() {
     r = await login('account_test', 'NewPass123');
     check('new password login 200', r.status === 200 && Boolean(r.json?.token), r.text);
 
+    // student feedback -> admin messages
+    r = await req('/api/feedback', {
+      method: 'POST',
+      token: student,
+      body: { category: '建议', content: '希望增加面试复盘导出功能。' },
+    });
+    const feedbackId = r.json?.item?.id;
+    check(
+      'student feedback create 201',
+      r.status === 201 && feedbackId > 0 && r.json?.item?.status === 'open',
+      r.text,
+    );
+
+    r = await req('/api/feedback', {
+      method: 'POST',
+      token: student,
+      body: { content: '太短' },
+    });
+    check('feedback shorter than 5 chars -> 400', r.status === 400, r.text);
+
+    r = await req('/api/admin/feedback', { token: operator });
+    check(
+      'admin feedback list includes student message',
+      r.status === 200 &&
+        r.json?.items?.some(
+          (item) => item.id === feedbackId && item.userName && item.username === 'student1',
+        ),
+      r.text,
+    );
+
+    r = await req(`/api/admin/feedback/${feedbackId}`, {
+      method: 'PATCH',
+      token: operator,
+      body: { status: 'read' },
+    });
+    check('admin mark feedback read', r.status === 200 && r.json?.item?.status === 'read', r.text);
+
+    r = await req(`/api/admin/feedback/${feedbackId}`, {
+      method: 'PATCH',
+      token: operator,
+      body: { status: 'resolved', adminReply: '已收到建议，后续会安排。' },
+    });
+    check(
+      'admin reply feedback',
+      r.status === 200 &&
+        r.json?.item?.status === 'resolved' &&
+        r.json?.item?.adminReply.includes('已收到建议'),
+      r.text,
+    );
+
+    r = await req('/api/feedback/mine', { token: student });
+    check(
+      'student sees admin reply',
+      r.status === 200 &&
+        r.json?.items?.some(
+          (item) =>
+            item.id === feedbackId &&
+            item.status === 'resolved' &&
+            item.adminReply.includes('已收到建议'),
+        ),
+      r.text,
+    );
+
+    r = await req('/api/admin/feedback', { token: student });
+    check('student cannot read admin feedback', r.status === 403, r.text);
+
     console.log(`\n${pass} passed, ${failures.length} failed`);
     if (failures.length) {
       console.log('Failed:', failures.join(' | '));

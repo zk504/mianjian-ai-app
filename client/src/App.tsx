@@ -6,7 +6,9 @@ import { useAuth } from './auth';
 import { AppShell } from './Shell';
 import { Button, Loading } from './ui';
 import { AccountPage } from './pages/Account';
+import { AdminAccountPage } from './pages/AdminAccount';
 import { AdminHome, AdminLogs, AdminSettings, AdminUsers, AdminWords } from './pages/AdminPages';
+import { AdminMessages } from './pages/AdminMessages';
 import { HistoryPage } from './pages/History';
 import { InterviewChat } from './pages/InterviewChat';
 import { InterviewSetup } from './pages/InterviewSetup';
@@ -107,6 +109,8 @@ export default function App() {
         <Route path="home" element={<AdminHome />} />
         <Route path="users" element={<AdminUsers />} />
         <Route path="logs" element={<AdminLogs />} />
+        <Route path="messages" element={<AdminMessages />} />
+        <Route path="account" element={<AdminAccountPage />} />
         <Route path="words" element={<AdminWords />} />
         <Route path="settings" element={<AdminSettings />} />
       </Route>

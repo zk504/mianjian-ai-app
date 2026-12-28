@@ -327,6 +327,19 @@ export function statusName(status: string): string {
   return status;
 }
 
+export function feedbackStatusName(status: string): string {
+  if (status === 'open') return '待处理';
+  if (status === 'read') return '已读';
+  if (status === 'resolved') return '已处理';
+  return status;
+}
+
+export function feedbackTone(status: string): 'amber' | 'blue' | 'green' {
+  if (status === 'resolved') return 'green';
+  if (status === 'read') return 'blue';
+  return 'amber';
+}
+
 export function scoreTone(score: number): 'green' | 'blue' | 'amber' | 'red' {
   if (score >= 80) return 'green';
   if (score >= 65) return 'blue';
