@@ -3,6 +3,8 @@ import cors from 'cors';
 import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import {
   CLIENT_DIST,
   UPLOAD_DIR,
@@ -534,9 +536,21 @@ const upload = multer({
   },
 });
 
+const require = createRequire(import.meta.url);
+const PDFJS_ROOT = path.dirname(require.resolve('pdfjs-dist/package.json'));
+const PDF_CMAP_URL = pathToFileURL(path.join(PDFJS_ROOT, 'cmaps') + path.sep).href;
+const PDF_STANDARD_FONT_URL = pathToFileURL(
+  path.join(PDFJS_ROOT, 'standard_fonts') + path.sep,
+).href;
+
 async function parsePdfFile(filePath: string): Promise<{ text: string; pages: number }> {
   const { PDFParse } = await import('pdf-parse');
-  const parser = new PDFParse({ data: new Uint8Array(fs.readFileSync(filePath)) });
+  const parser = new PDFParse({
+    data: new Uint8Array(fs.readFileSync(filePath)),
+    cMapUrl: PDF_CMAP_URL,
+    cMapPacked: true,
+    standardFontDataUrl: PDF_STANDARD_FONT_URL,
+  });
   try {
     const result = await parser.getText();
     const text = result.text
