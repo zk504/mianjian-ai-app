@@ -29,6 +29,7 @@ import {
   generateInterviewReport,
   isRealAI,
   streamInterviewReply,
+  stripMarkdown,
   type ChatHistoryItem,
   type InterviewMode,
   type InterviewReportData,
@@ -274,11 +275,18 @@ function serializeReport(row: ReportRow) {
     id: row.id,
     sessionId: row.session_id,
     score: row.score,
-    summary: row.summary,
-    dimensions: parseJson<Array<{ name: string; score: number }>>(row.dimensions, []),
-    highlights: parseJson<string[]>(row.highlights, []),
-    weaknesses: parseJson<string[]>(row.weaknesses, []),
-    suggestions: parseJson<Array<{ question: string; advice: string }>>(row.suggestions, []),
+    summary: stripMarkdown(row.summary),
+    dimensions: parseJson<Array<{ name: string; score: number }>>(row.dimensions, []).map(
+      (item) => ({ ...item, name: stripMarkdown(item.name) }),
+    ),
+    highlights: parseJson<string[]>(row.highlights, []).map((item) => stripMarkdown(item)),
+    weaknesses: parseJson<string[]>(row.weaknesses, []).map((item) => stripMarkdown(item)),
+    suggestions: parseJson<Array<{ question: string; advice: string }>>(row.suggestions, []).map(
+      (item) => ({
+        question: stripMarkdown(item.question),
+        advice: stripMarkdown(item.advice),
+      }),
+    ),
     createdAt: row.created_at,
   };
 }
@@ -304,11 +312,11 @@ function serializeDiagnosis(row: NonNullable<ReturnType<typeof diagnosisRow>>) {
   return {
     id: row.id,
     score: row.score,
-    summary: row.summary,
-    strengths: parseJson<string[]>(row.strengths, []),
-    flaws: parseJson<string[]>(row.flaws, []),
-    suggestions: parseJson<string[]>(row.suggestions, []),
-    keywords: parseJson<string[]>(row.keywords, []),
+    summary: stripMarkdown(row.summary),
+    strengths: parseJson<string[]>(row.strengths, []).map((item) => stripMarkdown(item)),
+    flaws: parseJson<string[]>(row.flaws, []).map((item) => stripMarkdown(item)),
+    suggestions: parseJson<string[]>(row.suggestions, []).map((item) => stripMarkdown(item)),
+    keywords: parseJson<string[]>(row.keywords, []).map((item) => stripMarkdown(item)),
     createdAt: row.created_at,
   };
 }
@@ -405,17 +413,18 @@ async function streamAnswer(input: {
       });
       return undefined;
     }
-    if (!full.trim()) throw new AIError('AI 返回为空，请重试', 'empty');
+    const cleaned = stripMarkdown(full).trim();
+    if (!cleaned) throw new AIError('AI 返回为空，请重试', 'empty');
     const inserted = db
       .prepare(
         'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
       )
-      .run(session.id, 'ai', full.trim(), now());
+      .run(session.id, 'ai', cleaned, now());
     const message: MessageRow = {
       id: Number(inserted.lastInsertRowid),
       session_id: session.id,
       role: 'ai',
-      content: full.trim(),
+      content: cleaned,
       created_at: now(),
     };
     db.prepare('UPDATE interview_session SET last_activity_at = ? WHERE id = ?').run(
@@ -1166,8 +1175,12 @@ app.post(
       });
       return fail(res, 400, '消息包含敏感内容，请修改后发送');
     }
+    const before = messagesFor(session.id);
+    if (!before.some((item) => item.role === 'ai')) {
+      return fail(res, 409, '请先开始面试');
+    }
     const maxQuestions = Math.max(1, Math.floor(getConfigNumber('interview.max_questions', 10)));
-    const answeredRounds = messagesFor(session.id).filter((item) => item.role === 'user').length;
+    const answeredRounds = before.filter((item) => item.role === 'user').length;
     if (answeredRounds >= maxQuestions) {
       return fail(
         res,
@@ -1182,7 +1195,6 @@ app.post(
       return fail(res, 409, '当前面试正在生成，请稍候');
     }
     try {
-      const before = messagesFor(session.id);
       db.prepare(
         'INSERT INTO interview_message (session_id, role, content, created_at) VALUES (?, ?, ?, ?)',
       ).run(session.id, 'user', content, now());
@@ -1216,6 +1228,9 @@ app.post(
     if (!session) return fail(res, 404, '面试不存在');
     if (session.status !== 'ongoing') return fail(res, 400, '面试已结束');
     const messages = messagesFor(session.id);
+    if (!messages.some((item) => item.role === 'ai')) {
+      return fail(res, 409, '请先开始面试');
+    }
     const last = messages[messages.length - 1];
     if (!last || last.role !== 'user') return fail(res, 400, '当前没有需要重试的回答');
     const resume = session.resume_id
@@ -1714,11 +1729,33 @@ if (fs.existsSync(path.join(CLIENT_DIST, 'index.html'))) {
 }
 
 app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
-  if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
-    return fail(res, 400, '文件不能超过 20MB');
+  if (error instanceof multer.MulterError) {
+    return fail(
+      res,
+      400,
+      error.code === 'LIMIT_FILE_SIZE'
+        ? '文件不能超过 20MB'
+        : error.code === 'LIMIT_UNEXPECTED_FILE'
+          ? '上传文件字段不正确'
+          : '上传文件失败，请重新选择文件',
+    );
   }
-  if (error instanceof Error && error.message === '只支持 PDF 文件') {
+  if (error instanceof Error && error.message.startsWith('只支持 ')) {
     return fail(res, 400, error.message);
+  }
+  const bodyError = error as { type?: string; status?: number; statusCode?: number } | null;
+  if (
+    bodyError?.type === 'entity.too.large' ||
+    bodyError?.status === 413 ||
+    bodyError?.statusCode === 413
+  ) {
+    return fail(res, 413, '请求内容过大');
+  }
+  if (
+    bodyError?.type === 'entity.parse.failed' ||
+    (error instanceof SyntaxError && (bodyError?.status === 400 || bodyError?.statusCode === 400))
+  ) {
+    return fail(res, 400, '请求格式有误');
   }
   if (error instanceof AIError) {
     return fail(res, error.code === 'timeout' ? 504 : 502, error.message);

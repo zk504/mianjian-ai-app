@@ -246,6 +246,34 @@ async function main() {
     });
     check('fake PDF upload -> 400', uploadRes.status === 400, String(uploadRes.status));
 
+    const exeForm = new FormData();
+    exeForm.append('file', new Blob(['MZ fake executable']), 'resume.exe');
+    uploadRes = await fetch(`${base}/api/resumes/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}` },
+      body: exeForm,
+    });
+    const exeBody = await uploadRes.text();
+    check(
+      'unsupported extension -> 400 with supported formats',
+      uploadRes.status === 400 && exeBody.includes('PDF、DOC、DOCX、TXT、JPG、PNG'),
+      `${uploadRes.status} ${exeBody}`,
+    );
+
+    const malformedJson = await fetch(`${base}/api/resumes/manual`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${student}`, 'Content-Type': 'application/json' },
+      body: '{"resumeText":',
+    });
+    const malformedText = await malformedJson.text();
+    check(
+      'malformed JSON -> 400',
+      malformedJson.status === 400 &&
+        !malformedText.includes('Unexpected end of JSON input') &&
+        malformedText.includes('请求格式有误'),
+      `${malformedJson.status} ${malformedText}`,
+    );
+
     const txtForm = new FormData();
     txtForm.append(
       'file',
@@ -349,6 +377,17 @@ async function main() {
     });
     check('create tech interview 201', r.status === 201 && r.json?.item?.id > 0, r.text);
     const interviewId = r.json?.item?.id;
+
+    r = await req(`/api/interviews/${interviewId}/messages`, {
+      method: 'POST',
+      token: student,
+      body: { content: '未开场就发送的回答' },
+    });
+    check(
+      'message before opening -> 409',
+      r.status === 409 && r.text.includes('请先开始面试'),
+      `${r.status} ${r.text}`,
+    );
 
     r = await fetch(`${base}/api/interviews/${interviewId}/opening`, {
       method: 'POST',

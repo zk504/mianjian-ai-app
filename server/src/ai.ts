@@ -132,8 +132,75 @@ function lastAnswer(history: ChatHistoryItem[]): string {
   return [...history].reverse().find((item) => item.role === 'user')?.content ?? '';
 }
 
+export function stripMarkdown(text: string): string {
+  return String(text ?? '')
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$)/g, '$1$2')
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1$2')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*[-+*]\s+/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function normalizeQuestion(text: string): string {
-  return text.replace(/\s+/g, '').replace(/[？?！!。.,，、]/g, '');
+  return stripMarkdown(text)
+    .replace(/^(问题|题目|原问题)[:：]\s*/, '')
+    .replace(/\s+/g, '')
+    .replace(/[？?！!。.,，、；;：:“”"'（）()]/g, '');
+}
+
+function questionBigrams(text: string): Set<string> {
+  const grams = new Set<string>();
+  for (let index = 0; index < text.length - 1; index += 1) {
+    grams.add(text.slice(index, index + 2));
+  }
+  return grams;
+}
+
+function questionSimilarity(left: string, right: string): number {
+  const leftText = normalizeQuestion(left);
+  const rightText = normalizeQuestion(right);
+  if (!leftText || !rightText) return 0;
+  if (leftText === rightText) return 1;
+  if (leftText.includes(rightText) || rightText.includes(leftText)) return 0.9;
+  const leftGrams = questionBigrams(leftText);
+  const rightGrams = questionBigrams(rightText);
+  if (!leftGrams.size || !rightGrams.size) return 0;
+  let shared = 0;
+  for (const gram of leftGrams) {
+    if (rightGrams.has(gram)) shared += 1;
+  }
+  return (2 * shared) / (leftGrams.size + rightGrams.size);
+}
+
+export function matchActualQuestion(
+  rawQuestion: string,
+  actualQuestions: string[],
+  fallbackIndex: number,
+): string {
+  const modelQuestion = stripMarkdown(String(rawQuestion ?? '')).trim();
+  if (!modelQuestion) return actualQuestions[fallbackIndex] ?? '';
+  let best = '';
+  let bestScore = 0;
+  for (const actual of actualQuestions) {
+    const score = questionSimilarity(modelQuestion, actual);
+    if (score > bestScore) {
+      best = actual;
+      bestScore = score;
+    }
+  }
+  if (bestScore >= 0.35) return best;
+  return modelQuestion;
 }
 
 function nextUnaskedQuestion(
@@ -423,6 +490,7 @@ function promptForDiagnosis(resume: string, jd: string, targetRole: string): str
 1. keywords 只能填写“简历原文中明确出现”的技术、工具或能力关键词，不能填写只在 JD 中出现、简历没有的关键词。
 2. JD 有但简历没有的关键词，必须写到 flaws 中，表述为“缺少……”，不要放进 keywords。
 3. 不要编造简历里没有的项目、经历或数据；不确定时写“未体现”。
+4. 所有文本只输出纯文本，禁止使用 Markdown 标记（如星号、井号、反引号和代码块）。
 简历：
 ${resume.slice(0, 12000)}
 岗位JD：
@@ -442,15 +510,19 @@ export async function diagnoseResume(input: {
     ]);
     return {
       score: Math.max(0, Math.min(100, Number(raw.score) || 0)),
-      summary: String(raw.summary ?? ''),
-      strengths: Array.isArray(raw.strengths) ? raw.strengths.map(String).slice(0, 6) : [],
-      flaws: Array.isArray(raw.flaws) ? raw.flaws.map(String).slice(0, 6) : [],
+      summary: stripMarkdown(String(raw.summary ?? '')),
+      strengths: Array.isArray(raw.strengths)
+        ? raw.strengths.map((item) => stripMarkdown(String(item))).slice(0, 6)
+        : [],
+      flaws: Array.isArray(raw.flaws)
+        ? raw.flaws.map((item) => stripMarkdown(String(item))).slice(0, 6)
+        : [],
       suggestions: Array.isArray(raw.suggestions)
-        ? raw.suggestions.map(String).slice(0, 8)
+        ? raw.suggestions.map((item) => stripMarkdown(String(item))).slice(0, 8)
         : [],
       keywords: Array.isArray(raw.keywords)
         ? raw.keywords
-            .map(String)
+            .map((item) => stripMarkdown(String(item)))
             .filter((item) => keywordExistsInText(item, resume))
             .slice(0, 10)
         : [],
@@ -578,7 +650,7 @@ function interviewMessages(
   return [
     {
       role: 'system',
-      content: `${roleText} 每次只问一个问题，不输出评分，不做长篇总结。${turnRule} 硬性规则：同一主题最多追问 ${MAX_FOLLOW_UPS} 轮，超过后必须换下一个主问题；不要原样重复历史中已经问过的问题；如果候选人明确表示“不会、不清楚、没做过”，立即结束当前主题并换一个未问过的主问题；回答已经差不多就换题，不要为了关键词硬追问；只有回答模糊时才追问，且不要每轮都追问；如果候选人回答明显偏离当前问题，先用一句提醒把话题拉回当前问题，不要顺着新话题开启新的主问题。使用中文。`,
+      content: `${roleText} 每次只问一个问题，不输出评分，不做长篇总结。${turnRule} 硬性规则：同一主题最多追问 ${MAX_FOLLOW_UPS} 轮，超过后必须换下一个主问题；不要原样重复历史中已经问过的问题；如果候选人明确表示“不会、不清楚、没做过”，立即结束当前主题并换一个未问过的主问题；回答已经差不多就换题，不要为了关键词硬追问；只有回答模糊时才追问，且不要每轮都追问；如果候选人回答明显偏离当前问题，先用一句提醒把话题拉回当前问题，不要顺着新话题开启新的主问题。只输出纯文本，禁止使用 Markdown 标记（如星号、井号、反引号和代码块）。使用中文。`,
     },
     {
       role: 'user',
@@ -619,7 +691,7 @@ function reportPrompt(
 ): string {
   return `你是面试复盘教练。只能输出 JSON。
 根据面试模式、简历、JD 和完整问答输出：
-{"score":0-100,"summary":"","dimensions":[{"name":"专业能力","score":0-100}],"highlights":[""],"weaknesses":[""],"suggestions":[{"question":"原问题","advice":"改进建议"}]}
+{"score":0-100,"summary":"","dimensions":[{"name":"专业能力","score":0-100},{"name":"逻辑表达","score":0-100},{"name":"项目深度","score":0-100}],"highlights":[""],"weaknesses":[""],"suggestions":[{"question":"原问题","advice":"改进建议"}]}
 事实约束：
 1. 只能依据下面给出的简历、JD 和问答记录；没有出现的信息不要编造。不能确定时写“未体现”。
 2. 严格区分岗位要求和候选人证据：JD 要求某技术但简历或回答没有证据，只能写“缺少证据/未体现”，不能写成“候选人具备”。
@@ -627,6 +699,8 @@ function reportPrompt(
 4. 不要使用“沿用预设话术”“套话”“模板回答”等没有明确原文依据的内部评价措辞。
 5. suggestions.question 必须是问答记录中出现过的原问题，不要改写。
 6. 亮点、短板、总结和建议都要尽量对应到具体的简历证据或问答内容。
+7. dimensions 必须输出 3-5 个互不重复的能力维度，至少包含“专业能力”，每个维度分数为 0-100；禁止只输出 1 个维度。
+8. 所有文本只输出纯文本，禁止使用 Markdown 标记（如星号、井号、反引号和代码块）；suggestions.question 请直接复制原问题纯文本。
 面试模式：${mode === 'tech' ? '技术面' : 'HR面'}
 简历：${resume.slice(0, 8000)}
 JD：${jd.slice(0, 4000)}
@@ -634,6 +708,34 @@ JD：${jd.slice(0, 4000)}
     .map((item) => `${item.role === 'ai' ? '面试官' : '候选人'}：${item.content}`)
     .join('\n')
     .slice(0, 12000)}`;
+}
+
+function normalizeReportDimensions(
+  raw: unknown,
+  overallScore: number,
+): Array<{ name: string; score: number }> {
+  const input = Array.isArray(raw) ? raw : [];
+  const dimensions: Array<{ name: string; score: number }> = [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const name = stripMarkdown(String((item as { name?: unknown }).name ?? '')).trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    dimensions.push({
+      name,
+      score: Math.max(0, Math.min(100, Number((item as { score?: unknown }).score) || 0)),
+    });
+    if (dimensions.length >= 5) break;
+  }
+  const fallbackNames = ['专业能力', '逻辑表达', '项目深度', '沟通协作', '岗位匹配'];
+  for (const name of fallbackNames) {
+    if (dimensions.length >= 3) break;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    dimensions.push({ name, score: overallScore });
+  }
+  return dimensions;
 }
 
 export async function generateInterviewReport(input: {
@@ -656,22 +758,22 @@ export async function generateInterviewReport(input: {
     ]);
     const actualQuestions = input.history
       .filter((item) => item.role === 'ai')
-      .map((item) => item.content);
+      .map((item) => stripMarkdown(item.content));
+    const overallScore = Math.max(0, Math.min(100, Number(raw.score) || 0));
     return {
-      score: Math.max(0, Math.min(100, Number(raw.score) || 0)),
-      summary: String(raw.summary ?? ''),
-      dimensions: Array.isArray(raw.dimensions)
-        ? raw.dimensions.map((item) => ({
-            name: String(item.name),
-            score: Math.max(0, Math.min(100, Number(item.score) || 0)),
-          }))
+      score: overallScore,
+      summary: stripMarkdown(String(raw.summary ?? '')),
+      dimensions: normalizeReportDimensions(raw.dimensions, overallScore),
+      highlights: Array.isArray(raw.highlights)
+        ? raw.highlights.map((item) => stripMarkdown(String(item))).slice(0, 6)
         : [],
-      highlights: Array.isArray(raw.highlights) ? raw.highlights.map(String).slice(0, 6) : [],
-      weaknesses: Array.isArray(raw.weaknesses) ? raw.weaknesses.map(String).slice(0, 6) : [],
+      weaknesses: Array.isArray(raw.weaknesses)
+        ? raw.weaknesses.map((item) => stripMarkdown(String(item))).slice(0, 6)
+        : [],
       suggestions: Array.isArray(raw.suggestions)
-        ? raw.suggestions.map((item, index) => ({
-            question: actualQuestions[index] ?? String(item.question ?? ''),
-            advice: String(item.advice ?? ''),
+        ? raw.suggestions.slice(0, 6).map((item, index) => ({
+            question: matchActualQuestion(String(item.question ?? ''), actualQuestions, index),
+            advice: stripMarkdown(String(item.advice ?? '')),
           }))
         : [],
     };

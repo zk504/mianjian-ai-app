@@ -26,6 +26,7 @@ import {
   Modal,
   formatDate,
   modeName,
+  plainText,
   statusName,
   useToast,
 } from '../ui';
@@ -317,7 +318,7 @@ export function InterviewChat() {
   const limitReached =
     !finished && !paused && !streaming && maxQuestions > 0 && userRounds >= maxQuestions;
   const lastAiIndex = messages.reduce((last, item, index) => (item.role === 'ai' ? index : last), -1);
-  const currentQuestion = lastAiIndex >= 0 ? messages[lastAiIndex].content : '';
+  const currentQuestion = lastAiIndex >= 0 ? plainText(messages[lastAiIndex].content) : '';
   const waitingReply =
     !streaming &&
     !error &&
@@ -330,7 +331,7 @@ export function InterviewChat() {
   const bubbleText = finished
     ? '面试结束啦，辛苦了！'
     : streaming
-      ? streamText || '让我想想…'
+      ? plainText(streamText) || '让我想想…'
       : error
         ? '刚才没有听清，可以点重试再试一次。'
         : waitingReply
@@ -407,7 +408,7 @@ export function InterviewChat() {
                 key={message.id}
                 className={`chat-text ${message.role === 'user' ? 'is-user' : 'is-ai'}`}
               >
-                {message.content}
+                {plainText(message.content)}
               </div>
             ))}
             {error ? (

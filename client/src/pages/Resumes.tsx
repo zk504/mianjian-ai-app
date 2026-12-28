@@ -12,6 +12,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth';
 import {
@@ -585,14 +586,32 @@ export function Resumes() {
         onClose={closePreview}
         title={`简历预览${selected ? ` · ${selected.fileName}` : ''}`}
         size="lg"
-        footer={<Button variant="secondary" onClick={closePreview}>关闭</Button>}
+        footer={
+          <>
+            {selected && selected.fileSize > 0 ? (
+              <Button
+                variant="secondary"
+                icon={<Download size={15} />}
+                onClick={() => void downloadWithAuth(`/api/resumes/${selected.id}/file`, selected.fileName)}
+              >
+                {Capacitor.isNativePlatform() ? '打开原文件' : '下载原文件'}
+              </Button>
+            ) : null}
+            <Button variant="secondary" onClick={closePreview}>关闭</Button>
+          </>
+        }
       >
         {selected && previewUrl && selected.mimeType.startsWith('image/') ? (
           <img className="resume-preview-image" src={previewUrl} alt={selected.fileName} />
-        ) : selected && previewUrl && selected.mimeType === 'application/pdf' ? (
+        ) : selected && previewUrl && selected.mimeType === 'application/pdf' && !Capacitor.isNativePlatform() ? (
           <iframe className="resume-preview-frame" src={previewUrl} title={selected.fileName} />
         ) : (
-          <pre className="resume-text preview-text">{selected?.resumeText || '该文件暂无可预览文本，可以手动补充文本后诊断。'}</pre>
+          <>
+            {selected?.mimeType === 'application/pdf' && Capacitor.isNativePlatform() ? (
+              <div className="notice preview-note">手机端以文本方式预览 PDF；需要查看原版可点“打开原文件”。</div>
+            ) : null}
+            <pre className="resume-text preview-text">{selected?.resumeText || '该文件暂无可预览文本，可以手动补充文本后诊断。'}</pre>
+          </>
         )}
       </Modal>
 
