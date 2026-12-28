@@ -27,7 +27,14 @@ async function login(page, username, password) {
 }
 
 async function logout(page) {
-  await page.getByRole('button', { name: '退出登录' }).click();
+  const sidebarLogout = page.locator('.sidebar .logout-btn');
+  if (await sidebarLogout.isVisible().catch(() => false)) {
+    await sidebarLogout.click();
+  } else {
+    await page.goto('/app/account');
+    await page.locator('.account-menu-item.danger').click();
+    await page.getByRole('dialog').getByRole('button', { name: '退出登录', exact: true }).click();
+  }
   await page.waitForURL('**/login', { timeout: 15000 });
 }
 
@@ -140,7 +147,9 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
   const reportPdf = await savePdf(page, '导出 PDF', 'report');
   console.log('复盘 PDF:', reportPdf.suggested, '->', reportPdf.saved);
 
-  await page.getByRole('link', { name: '历史记录' }).click();
+  await page.getByRole('link', { name: '个人账户' }).first().click();
+  await expect(page.getByRole('heading', { name: '个人账户' })).toBeVisible();
+  await page.getByRole('link', { name: /历史记录/ }).click();
   await expect(page.getByRole('heading', { name: '历史记录' })).toBeVisible();
   await expect(page.getByText('已完成').first()).toBeVisible();
   await expect(page.getByRole('button', { name: '查看报告' }).first()).toBeVisible();

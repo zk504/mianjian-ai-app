@@ -4,13 +4,13 @@ import {
   ChevronRight,
   ClipboardList,
   FileText,
-  History,
   LayoutDashboard,
   LogOut,
   Menu,
   MessageSquareText,
   Settings,
   ShieldAlert,
+  UserRound,
   Users,
   X,
 } from 'lucide-react';
@@ -22,7 +22,7 @@ const studentNav = [
   { to: '/app/home', label: '工作台', icon: LayoutDashboard },
   { to: '/app/resumes', label: '简历诊断', icon: FileText },
   { to: '/app/interview/new', label: '模拟面试', icon: MessageSquareText },
-  { to: '/app/history', label: '历史记录', icon: History },
+  { to: '/app/account', label: '个人账户', icon: UserRound },
 ];
 
 const adminNav = [
@@ -51,7 +51,14 @@ export function AppShell() {
 
   function isSectionActive(to: string, active: boolean) {
     if (active) return true;
-    return to === '/app/interview/new' && location.pathname.startsWith('/app/interview/');
+    if (to === '/app/interview/new') {
+      return (
+        location.pathname.startsWith('/app/interview/') ||
+        location.pathname.startsWith('/app/report/')
+      );
+    }
+    if (to === '/app/account') return location.pathname.startsWith('/app/history');
+    return false;
   }
 
   return (
@@ -91,10 +98,12 @@ export function AppShell() {
               <span>{isAdmin ? (isSuper ? '超级管理员' : '运营管理员') : '学生'}</span>
             </div>
           </div>
-          <button className="logout-btn" onClick={handleLogout}>
-            <LogOut size={16} />
-            退出登录
-          </button>
+          {isAdmin ? (
+            <button className="logout-btn" onClick={handleLogout}>
+              <LogOut size={16} />
+              退出登录
+            </button>
+          ) : null}
         </div>
       </aside>
       {open ? <div className="scrim" onClick={() => setOpen(false)} /> : null}
@@ -116,9 +125,11 @@ export function AppShell() {
                 新建面试
               </button>
             ) : null}
-            <button className="topbar-logout" type="button" onClick={() => void handleLogout()} aria-label="退出登录" title="退出登录">
-              <LogOut size={18} />
-            </button>
+            {isAdmin ? (
+              <button className="topbar-logout" type="button" onClick={() => void handleLogout()} aria-label="退出登录" title="退出登录">
+                <LogOut size={18} />
+              </button>
+            ) : null}
           </div>
         </header>
         <div className="content">

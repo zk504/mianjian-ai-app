@@ -716,6 +716,60 @@ app.post('/api/auth/logout', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+app.patch(
+  '/api/auth/profile',
+  requireAuth,
+  wrap((req, res) => {
+    const name = String(req.body?.name ?? '').trim();
+    if (!name || name.length > 20) return fail(res, 400, '姓名需为 1-20 个字');
+    db.prepare('UPDATE sys_user SET name = ? WHERE id = ?').run(name, req.user!.id);
+    const updated = findUserById(req.user!.id);
+    if (!updated) return fail(res, 404, '账号不存在');
+    logOperation({
+      userId: req.user!.id,
+      username: req.user!.username,
+      action: 'profile_update',
+      targetType: 'user',
+      targetId: req.user!.id,
+      detail: name,
+      ip: req.ip,
+    });
+    res.json({ user: publicUser(updated) });
+  }),
+);
+
+app.post(
+  '/api/auth/password',
+  requireAuth,
+  wrap((req, res) => {
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+    if (newPassword.length < 6) return fail(res, 400, '新密码至少 6 位');
+    if (newPassword.length > 100) return fail(res, 400, '新密码不能超过 100 位');
+    const account = findUserByUsername(req.user!.username);
+    if (!account || !verifyPassword(currentPassword, account.password_hash)) {
+      return fail(res, 400, '当前密码不正确');
+    }
+    if (verifyPassword(newPassword, account.password_hash)) {
+      return fail(res, 400, '新密码不能和当前密码相同');
+    }
+    db.prepare('UPDATE sys_user SET password_hash = ? WHERE id = ?').run(
+      hashPassword(newPassword),
+      account.id,
+    );
+    db.prepare('DELETE FROM sys_session WHERE user_id = ?').run(account.id);
+    logOperation({
+      userId: account.id,
+      username: account.username,
+      action: 'password_change',
+      targetType: 'user',
+      targetId: account.id,
+      ip: req.ip,
+    });
+    res.json({ ok: true });
+  }),
+);
+
 /* Resumes */
 app.get(
   '/api/resumes',

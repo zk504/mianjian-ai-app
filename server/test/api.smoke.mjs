@@ -679,6 +679,44 @@ async function main() {
       check('find student2 for disable test', false, r.text);
     }
 
+    // account profile + password
+    r = await req('/api/auth/register', {
+      method: 'POST',
+      body: { username: 'account_test', password: 'OldPass123', name: '账户测试' },
+    });
+    const accountToken = r.json?.token;
+    check('account test register', r.status === 201 && Boolean(accountToken), r.text);
+
+    r = await req('/api/auth/profile', {
+      method: 'PATCH',
+      token: accountToken,
+      body: { name: '新昵称' },
+    });
+    check('profile name update', r.status === 200 && r.json?.user?.name === '新昵称', r.text);
+
+    r = await req('/api/auth/password', {
+      method: 'POST',
+      token: accountToken,
+      body: { currentPassword: 'wrong', newPassword: 'NewPass123' },
+    });
+    check('password change rejects wrong current password', r.status === 400, r.text);
+
+    r = await req('/api/auth/password', {
+      method: 'POST',
+      token: accountToken,
+      body: { currentPassword: 'OldPass123', newPassword: 'NewPass123' },
+    });
+    check('password change 200', r.status === 200, r.text);
+
+    r = await req('/api/auth/me', { token: accountToken });
+    check('old session invalid after password change', r.status === 401, String(r.status));
+
+    r = await login('account_test', 'OldPass123');
+    check('old password rejected after change', r.status === 401, String(r.status));
+
+    r = await login('account_test', 'NewPass123');
+    check('new password login 200', r.status === 200 && Boolean(r.json?.token), r.text);
+
     console.log(`\n${pass} passed, ${failures.length} failed`);
     if (failures.length) {
       console.log('Failed:', failures.join(' | '));

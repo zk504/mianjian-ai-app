@@ -5,6 +5,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { useAuth } from './auth';
 import { AppShell } from './Shell';
 import { Button, Loading } from './ui';
+import { AccountPage } from './pages/Account';
 import { AdminHome, AdminLogs, AdminSettings, AdminUsers, AdminWords } from './pages/AdminPages';
 import { HistoryPage } from './pages/History';
 import { InterviewChat } from './pages/InterviewChat';
@@ -98,6 +99,7 @@ export default function App() {
         <Route path="interview/new" element={<InterviewSetup />} />
         <Route path="interview/:id" element={<InterviewChat />} />
         <Route path="history" element={<HistoryPage />} />
+        <Route path="account" element={<AccountPage />} />
         <Route path="report/:id" element={<ReportPage />} />
       </Route>
       <Route path="/admin" element={<Protected admin />}>
