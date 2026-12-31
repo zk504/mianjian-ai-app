@@ -361,6 +361,14 @@ async function main() {
         pdfBuf.subarray(0, 4).toString() === '%PDF',
       `${pdf.status} ${pdf.headers.get('content-type')}`,
     );
+    const diagnosisDisposition = decodeURIComponent(
+      pdf.headers.get('content-disposition') ?? '',
+    );
+    check(
+      'diagnosis filename includes resume name and unique suffix',
+      /简历诊断-中文简历-\d+-\d{6}-\d{6}\.pdf/.test(diagnosisDisposition),
+      diagnosisDisposition,
+    );
 
     // ---------- interviews ----------
     r = await req('/api/interviews', {

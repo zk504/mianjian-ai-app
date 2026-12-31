@@ -49,6 +49,28 @@ const RESUME_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.jpg', '.jpeg', '.p
 const RESUME_ACCEPT =
   '.pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/jpeg,image/png';
 
+function safePdfPart(value: string, maxLength = 12): string {
+  return (
+    value
+      .replace(/[\\/:*?"<>|]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLength) || '未命名'
+  );
+}
+
+function pdfTimestamp(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${String(date.getFullYear()).slice(-2)}${pad(date.getMonth() + 1)}${pad(
+    date.getDate(),
+  )}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function diagnosisPdfFileName(resume: Resume, diagnosis: Diagnosis): string {
+  const resumeName = safePdfPart(resume.fileName.replace(/\.[^.]+$/, ''));
+  return `简历诊断-${resumeName}-${diagnosis.id}-${pdfTimestamp()}.pdf`;
+}
+
 export function Resumes() {
   const toast = useToast();
   const { config } = useAuth();
@@ -258,7 +280,7 @@ export function Resumes() {
     try {
       await downloadWithAuth(
         `/api/resumes/${selected.id}/diagnosis.pdf`,
-        `简历诊断-${selected.targetRole || selected.fileName}.pdf`,
+        diagnosisPdfFileName(selected, selected.latestDiagnosis),
       );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '导出失败');

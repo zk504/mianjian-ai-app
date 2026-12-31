@@ -201,6 +201,23 @@ function modeLabel(mode: string): string {
   return mode === 'tech' ? '技术面' : 'HR 面';
 }
 
+function safeFilenamePart(value: string, maxLength = 12): string {
+  return (
+    value
+      .replace(/[\\/:*?"<>|]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLength) || '未命名'
+  );
+}
+
+function pdfFileTimestamp(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${String(date.getFullYear()).slice(-2)}${pad(date.getMonth() + 1)}${pad(
+    date.getDate(),
+  )}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
 function titleFor(resume: ResumeRow, mode: InterviewMode): string {
   return `${modeLabel(mode)} · ${resume.target_role || publicFileName(resume.file_name).replace(/\.pdf$/i, '')}`;
 }
@@ -1192,9 +1209,12 @@ app.get(
       createdAt: diagnosis.created_at,
     });
     res.setHeader('Content-Type', 'application/pdf');
+    const resumeName = safeFilenamePart(
+      publicFileName(row.file_name).replace(/\.[^.]+$/, ''),
+    );
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename*=UTF-8''${encodeURIComponent(`简历诊断-${row.target_role || publicFileName(row.file_name)}.pdf`)}`,
+      `attachment; filename*=UTF-8''${encodeURIComponent(`简历诊断-${resumeName}-${diagnosis.id}-${pdfFileTimestamp()}.pdf`)}`,
     );
     doc.pipe(res);
     doc.end();

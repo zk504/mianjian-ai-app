@@ -94,6 +94,8 @@ test('学生端：上传→解析→诊断→PDF→面试→报告→历史', as
 
   const diagnosisPdf = await savePdf(page, '导出 PDF', 'diagnosis');
   console.log('诊断 PDF:', diagnosisPdf.suggested, '->', diagnosisPdf.saved);
+  expect(diagnosisPdf.suggested).toMatch(/^简历诊断-resume-cn-\d+-\d{6}-\d{6}\.pdf$/);
+  expect(diagnosisPdf.suggested.length).toBeLessThan(48);
 
   await page.getByRole('link', { name: '模拟面试' }).click();
   await expect(page.getByRole('heading', { name: '新建模拟面试' })).toBeVisible();
